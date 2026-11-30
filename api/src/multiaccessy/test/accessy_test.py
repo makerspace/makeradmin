@@ -5,9 +5,10 @@ from uuid import uuid4
 import core.models
 import membership.models
 import messages.models
-from multiaccessy.accessy import AccessySession, AccessyUser
 from service.db import db_session
 from test_aid.test_base import FlaskTestBase
+
+from multiaccessy.accessy import AccessySession, AccessyUser
 
 
 class MemberIdFromAccessyIdTest(FlaskTestBase):

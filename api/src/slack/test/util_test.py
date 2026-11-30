@@ -6,9 +6,10 @@ import messages.models
 from membership.models import SlackEmailOverride
 from service.db import db_session
 from service.error import BadRequest
-from slack.util import member_from_slack_user_id
 from slack_sdk.errors import SlackApiError
 from test_aid.test_base import FlaskTestBase
+
+from slack.util import member_from_slack_user_id
 
 
 def _slack_client_with_email(email: str) -> MagicMock:
