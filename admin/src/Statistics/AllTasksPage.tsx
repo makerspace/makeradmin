@@ -7,6 +7,7 @@ import { dateToRelative } from "../utils/dateUtils";
 import { post } from "../gateway";
 import { showSuccess, showError } from "../message";
 import UIkit from "uikit";
+import { TaskTrendsGraphs } from "./Graphs/TaskTrendsGraphs";
 
 interface ScoreOperation {
     operation: "add" | "multiply" | "set";
@@ -250,6 +251,7 @@ export default function AllTasksPage() {
         return (
             <div className="uk-width-1-1">
                 <h2>{t("cards.title")}</h2>
+                <TaskTrendsGraphs />
                 <p>{t("cards.no_cards")}</p>
             </div>
         );
@@ -261,6 +263,8 @@ export default function AllTasksPage() {
     return (
         <div className="uk-width-1-1">
             <h2>{t("cards.title")}</h2>
+
+            <TaskTrendsGraphs />
 
             <div className="uk-margin-bottom uk-form-stacked">
                 <label className="uk-form-label" htmlFor="member-select">

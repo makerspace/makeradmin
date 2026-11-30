@@ -1,5 +1,6 @@
 import json
 import threading
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from logging import getLogger
@@ -50,6 +51,14 @@ from tasks.delegate import (
     visit_events_by_member_id,
 )
 from tasks.models import MemberPreference, MemberPreferenceQuestionType, TaskDelegationLog, TaskDelegationLogLabel
+from tasks.trends import (
+    COMPLETED_ACTIONS,
+    NO_LEVEL,
+    AssignmentRow,
+    CardSchedule,
+    monthly_trends,
+    pending_by_date,
+)
 
 logger = getLogger("task-delegator")
 
@@ -297,6 +306,76 @@ def get_global_task_statistics() -> dict:
         "task_logs": task_logs,
         "cards": cards_info,
         "member_id": member_id,
+    }
+
+
+@service.route("/statistics/trends", method=GET, permission=MEMBER_VIEW)
+def get_task_trends() -> dict:
+    """Get long-term trends for task delegation: monthly outcomes and the number of pending tasks per day."""
+    logs = db_session.execute(select(TaskDelegationLog).order_by(TaskDelegationLog.created_at)).scalars().all()
+    if not logs:
+        return {"months": [], "pending": []}
+
+    labels_by_log_id: dict[int, list[str]] = defaultdict(list)
+    for log_id, label in db_session.execute(select(TaskDelegationLogLabel.log_id, TaskDelegationLogLabel.label)):
+        labels_by_log_id[log_id].append(label)
+
+    def level(log: TaskDelegationLog) -> str:
+        return next(
+            (l.removeprefix("Level: ") for l in labels_by_log_id[log.id] if l.startswith("Level: ")),
+            NO_LEVEL,
+        )
+
+    months = monthly_trends(
+        [AssignmentRow(log.member_id, log.action, log.created_at, log.task_size.value, level(log)) for log in logs]
+    )
+
+    cards: list[trello.TrelloCard] = []
+    try:
+        cards = trello.cached_cards(trello.SOURCE_LIST_NAME)
+    except Exception as e:
+        logger.warning(f"Failed to fetch Trello cards: {e}")
+    cards_by_id = {card.id: card for card in cards}
+
+    last_log_by_card_id = {log.card_id: log for log in logs}
+    completions_by_card_id: dict[str, list[datetime]] = defaultdict(list)
+    for log in logs:
+        if log.action in COMPLETED_ACTIONS:
+            completions_by_card_id[log.card_id].append(log.created_at)
+
+    schedules: list[CardSchedule] = []
+    for card_id in cards_by_id.keys() | last_log_by_card_id.keys():
+        card = cards_by_id.get(card_id)
+        removed_at = None
+        if card is None:
+            # The card is gone from Trello, so its schedule comes from the labels it had when last assigned.
+            last_log = last_log_by_card_id[card_id]
+            card = trello.TrelloCard(
+                id=card_id,
+                name=last_log.card_name,
+                idList="",
+                labels=[trello.Label(id="", name=l, color="") for l in labels_by_log_id[last_log.id]],
+                desc=None,
+                attachments=None,
+                pluginData=None,
+            )
+            # Without the Trello cards there is no way to tell which cards are gone, so all are kept.
+            if cards:
+                removed_at = last_log.created_at
+        requirements = CardRequirements.from_card(card)
+        schedules.append(
+            CardSchedule(
+                created_at=trello.trello_id_to_timestamp(card_id),
+                repeat_interval=requirements.repeat_interval,
+                infinitely_repeatable=requirements.infinitely_repeatable,
+                completions=completions_by_card_id[card_id],
+                removed_at=removed_at,
+            )
+        )
+
+    return {
+        "months": months,
+        "pending": pending_by_date(schedules, logs[0].created_at.date(), datetime.now()),
     }
 
 
