@@ -36,13 +36,28 @@ def get_slack_email_for_member(member: Member) -> str:
 
 
 def member_from_slack_user_id(slack_client: WebClient, slack_user_id: str) -> Member | None:
-    """Get Member object from Slack user ID."""
+    """Find the member who owns a Slack account, or None if no member is linked to it.
+
+    This is the inverse of [get_slack_email_for_member]: a [SlackEmailOverride] takes
+    precedence over [Member.email], so a member that messages are sent to can also reply.
+    """
     try:
         user_info = slack_client.users_info(user=slack_user_id)
         email = user_info["user"]["profile"]["email"]
     except SlackApiError as e:
         logger.error(f"Failed to get Slack user info: {e.response['error']}")
         raise BadRequest("Failed to get user info from Slack")
+
+    # slack_email is not unique, so the newest override wins.
+    overridden = db_session.execute(
+        select(Member)
+        .join(SlackEmailOverride, SlackEmailOverride.member_id == Member.member_id)
+        .where(SlackEmailOverride.slack_email == email)
+        .order_by(SlackEmailOverride.updated_at.desc(), SlackEmailOverride.member_id.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+    if overridden:
+        return overridden
 
     return db_session.execute(select(Member).where(Member.email == email)).scalar_one_or_none()
 
