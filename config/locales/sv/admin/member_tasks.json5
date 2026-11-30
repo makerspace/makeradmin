@@ -7,6 +7,8 @@
         total_completed: "Totalt slutförda uppgifter",
         time_at_space: "Tid på spacet sedan senaste uppgift",
         skill_level: "Självrapporterad färdighetsnivå",
+        skills: "Färdigheter",
+        no_skills: "Inga",
         preferred_rooms: "Föredragna rum",
         not_specified: "Ej angiven",
     },

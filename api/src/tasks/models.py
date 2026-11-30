@@ -81,6 +81,7 @@ class MemberPreferenceQuestionType(enum.Enum):
     MACHINE_PREFERENCE = "MACHINE_PREFERENCE"
     SKILL_LEVEL = "SKILL_LEVEL"
     TASK_DELEGATION_ENABLED = "TASK_DELEGATION_ENABLED"
+    SKILLS = "SKILLS"
 
 
 class MemberPreference(Base):

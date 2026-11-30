@@ -7,6 +7,8 @@
         total_completed: "Total completed tasks",
         time_at_space: "Time at space since last task",
         skill_level: "Self-reported skill level",
+        skills: "Skills",
+        no_skills: "None",
         preferred_rooms: "Preferred rooms",
         not_specified: "Not specified",
     },

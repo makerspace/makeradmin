@@ -3,12 +3,12 @@
         // to cause the typescript compiler to error out because it encountered a recursion limit in its type inference.
         // Pre-compiling the types like this allows us to avoid that issue, for the price of having a build step.
 
-        import en from "./generated_locales/en.json";
-import sv from "./generated_locales/sv.json";
+        import sv from "./generated_locales/sv.json";
+import en from "./generated_locales/en.json";
 
         export const LOCALE_RESOURCES = {
-            en,
-    sv,
+            sv,
+    en,
     
         } as const;
 

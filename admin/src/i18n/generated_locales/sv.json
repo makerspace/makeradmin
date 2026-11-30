@@ -62,9 +62,11 @@
         "loading": "Laddar...",
         "no_data": "Ingen uppgiftsinfo tillgänglig.",
         "summary": {
+            "no_skills": "Inga",
             "not_specified": "Ej angiven",
             "preferred_rooms": "Föredragna rum",
             "skill_level": "Självrapporterad färdighetsnivå",
+            "skills": "Färdigheter",
             "time_at_space": "Tid på spacet sedan senaste uppgift",
             "title": "Sammanfattning",
             "total_completed": "Totalt slutförda uppgifter"

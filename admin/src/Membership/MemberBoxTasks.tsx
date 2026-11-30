@@ -7,6 +7,7 @@ interface MemberTaskInfoResponse {
     task_logs: TaskLogEntry[];
     preferred_rooms: string[] | null;
     self_reported_skill_level: string | null;
+    skills: { name: string; level: string }[] | null;
     completed_tasks_by_label: Record<string, number>;
     time_at_space_since_last_task_hours: number;
     total_completed_tasks: number;
@@ -90,6 +91,23 @@ function MemberBoxTasks() {
                                     <strong>
                                         {data.self_reported_skill_level ??
                                             t("summary.not_specified")}
+                                    </strong>
+                                </td>
+                            </tr>
+                            <tr>
+                                <td>{t("summary.skills")}</td>
+                                <td>
+                                    <strong>
+                                        {data.skills === null
+                                            ? t("summary.not_specified")
+                                            : data.skills.length === 0
+                                              ? t("summary.no_skills")
+                                              : data.skills
+                                                    .map(
+                                                        (s) =>
+                                                            `${s.name} (${s.level})`,
+                                                    )
+                                                    .join(", ")}
                                     </strong>
                                 </td>
                             </tr>

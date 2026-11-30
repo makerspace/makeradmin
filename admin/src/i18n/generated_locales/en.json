@@ -62,9 +62,11 @@
         "loading": "Loading...",
         "no_data": "No task info available.",
         "summary": {
+            "no_skills": "None",
             "not_specified": "Not specified",
             "preferred_rooms": "Preferred rooms",
             "skill_level": "Self-reported skill level",
+            "skills": "Skills",
             "time_at_space": "Time at space since last task",
             "title": "Summary",
             "total_completed": "Total completed tasks"

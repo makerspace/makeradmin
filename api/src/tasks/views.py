@@ -51,6 +51,15 @@ from tasks.delegate import (
     visit_events_by_member_id,
 )
 from tasks.models import MemberPreference, MemberPreferenceQuestionType, TaskDelegationLog, TaskDelegationLogLabel
+from tasks.skills import (
+    AVAILABLE_SKILL_OPTIONS,
+    SKILL_SELECT_ACTION,
+    SKILLS_BY_KEY,
+    SKILLS_SUBMIT_ACTION,
+    describe_skills,
+    format_skills,
+    skills_from_slack_state,
+)
 from tasks.trends import (
     COMPLETED_ACTIONS,
     NO_LEVEL,
@@ -100,6 +109,7 @@ class MemberTaskInfoResponse:
     task_logs: list[TaskLogEntry]
     preferred_rooms: Optional[list[str]]
     self_reported_skill_level: Optional[str]
+    skills: Optional[list[dict[str, str]]]
     completed_tasks_by_label: dict[str, int]
     time_at_space_since_last_task_hours: float
     total_completed_tasks: int
@@ -150,6 +160,9 @@ def get_member_task_info(member_id: int) -> dict:
         "task_logs": task_logs,
         "preferred_rooms": sorted(member_info.preferred_rooms) if member_info.preferred_rooms else None,
         "self_reported_skill_level": member_info.self_reported_skill_level,
+        "skills": [{"name": SKILLS_BY_KEY[key].name, "level": level} for key, level in member_info.skills.items()]
+        if member_info.skills is not None
+        else None,
         "completed_tasks_by_label": sorted_completed_by_label,
         "time_at_space_since_last_task_hours": member_info.time_at_space_since_last_task_completed.total_seconds()
         / 3600,
@@ -774,8 +787,10 @@ def slack_interaction() -> dict:
         return slack_handle_room_preference_submission(payload)
     elif action.action_id.startswith("skill_level_submit"):
         return slack_handle_skill_level_submission(payload)
-    elif action.action_id == "room_preference_checkboxes" or action.action_id == "room_preference_select":
-        # Ignore intermediate actions from the room preference selection
+    elif action.action_id == SKILLS_SUBMIT_ACTION:
+        return slack_handle_skills_submission(payload)
+    elif action.action_id in ("room_preference_checkboxes", "room_preference_select", SKILL_SELECT_ACTION):
+        # Ignore intermediate actions from the room preference and skills selection
         # This happens when the user selects/deselects options but hasn't submitted yet
         return {"message": "Intermediate action ignored"}
     elif action.action_id == "new_task":
@@ -1164,6 +1179,93 @@ def slack_handle_skill_level_submission(payload: SlackInteraction) -> dict:
         delegate_task_for_member(member.member_id, slack_interaction=None, force=True)
 
     return {"message": "Skill level saved and task assigned"}
+
+
+def slack_handle_skills_submission(payload: SlackInteraction) -> dict:
+    """Save the skills a member submitted in Slack, then find them a task if they are at the space.
+
+    Submitting without choosing anything is a valid answer: it records that the member has none of the skills.
+    """
+    slack_client = get_slack_client()
+    member = member_from_slack_user_id(slack_client, payload.user.id)
+
+    if not member:
+        raise UnprocessableEntity("Member not found")
+
+    now = datetime.now()
+    message_datetime = datetime.fromtimestamp(float(payload.message.ts))
+    if now - message_datetime > timedelta(days=30):
+        slack_client.chat_update(
+            channel=payload.channel.id,
+            ts=payload.message.ts,
+            text=":information_source: Thanks. But this question was asked too long ago and has expired. If we need this information, we'll ask again.",
+        )
+        logger.info(
+            f"Member {member.member_id} responded to a skills question that was too old (from {message_datetime})"
+        )
+        return {"message": "Question too old"}
+
+    try:
+        skills = skills_from_slack_state(payload.state.values if payload.state else {})
+    except ValueError as e:
+        raise BadRequest(str(e))
+
+    db_session.add(
+        MemberPreference(
+            member_id=member.member_id,
+            question_type=MemberPreferenceQuestionType.SKILLS,
+            available_options=",".join(AVAILABLE_SKILL_OPTIONS),
+            selected_options=format_skills(skills),
+        )
+    )
+    db_session.commit()
+
+    clear_pending_question(member.member_id)
+
+    if TASK_LOG_CHANNEL is not None:
+        try:
+            slack_client.chat_postMessage(
+                channel=TASK_LOG_CHANNEL,
+                text=f"Member #{member.member_number} {member.firstname} {member.lastname} reported skills: {describe_skills(skills)}",
+            )
+        except SlackApiError as e:
+            logger.error(f"Failed to post to task log channel: {e.response['error']}")
+
+    thanks = f":white_check_mark: Thanks! You've told us you have: {describe_skills(skills)}."
+
+    # If they have recently received a task or haven't visited in the last 3 hours, just thank them.
+    ctx = TaskContext.from_member(member.member_id, now)
+    if (
+        member_recently_received_task(ctx)
+        or len(visit_events_by_member_id(now - timedelta(hours=3), now, member.member_id)) == 0
+    ):
+        slack_client.chat_update(
+            channel=payload.channel.id,
+            ts=payload.message.ts,
+            text=thanks,
+            blocks=[
+                SectionBlock(text=MarkdownTextObject(text=thanks)),
+                ActionsBlock(
+                    elements=[
+                        ButtonElement(
+                            text=PlainTextObject(text="↻ Find me a task now", emoji=True),
+                            action_id="new_task",
+                            value="new_task",
+                        ),
+                    ]
+                ),
+            ],
+        )
+    else:
+        slack_client.chat_update(
+            channel=payload.channel.id,
+            ts=payload.message.ts,
+            text=f"{thanks} Let's find you a task now...",
+            blocks=[],
+        )
+        delegate_task_for_member(member.member_id, slack_interaction=None, force=True)
+
+    return {"message": "Skills saved"}
 
 
 def slack_handle_task_feedback(payload: SlackInteraction, ignore_reasons: list[str] = []) -> dict:

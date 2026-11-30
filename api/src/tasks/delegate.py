@@ -59,6 +59,7 @@ from tasks.models import (
     TaskDelegationLogLabel,
     TaskSize,
 )
+from tasks.skills import parse_skills, skills_question_blocks
 
 logger = getLogger("task-delegator")
 
@@ -70,7 +71,7 @@ REDIS_LAST_ID_KEY = "task_delegator_last_id"
 ASSIGNMENT_DELAY_AFTER_START_OF_VISIT = timedelta(minutes=5)
 
 # Increment this when the structure or semantics of MemberTaskInfo changes, to avoid using stale cached data.
-CACHE_VERSION = 9
+CACHE_VERSION = 10
 
 TASK_LOG_CHANNEL = config.get("SLACK_TASK_LOG_CHANNEL_ID")
 if TASK_LOG_CHANNEL == "":
@@ -215,6 +216,10 @@ class MemberTaskInfo:
 
     # Member's skill level (if they've answered the question)
     self_reported_skill_level: Optional[str] = None
+
+    # Member's level in each practical skill, by skill key. See [tasks.skills.SKILLS].
+    # None if they haven't answered the question. Empty if they answered that they have none.
+    skills: Optional[dict[str, str]] = None
 
     def has_self_reported_skill_level_at_least(
         self, level: Literal["beginner", "intermediate", "advanced", "expert"]
@@ -442,6 +447,9 @@ class MemberTaskInfo:
         if skill_level_pref:
             self_reported_skill_level = skill_level_pref.selected_options if skill_level_pref.selected_options else None
 
+        skills_pref = get_member_preference(member_id, MemberPreferenceQuestionType.SKILLS, now)
+        skills = parse_skills(skills_pref.selected_options) if skills_pref else None
+
         quizzes = member_quiz_statistics(member_id)
         completed_courses = set()
         for quiz in quizzes:
@@ -467,6 +475,7 @@ class MemberTaskInfo:
             rest_after_last_task=rest_after_last_task,
             preferred_rooms=preferred_rooms,
             self_reported_skill_level=self_reported_skill_level,
+            skills=skills,
             completed_courses=completed_courses,
         )
 
@@ -1898,6 +1907,18 @@ def delegate_task_for_member(
                     logger.info(f"Asked member {member_id} for room preferences before assigning task")
                     return None
 
+                # The skills question waits until the member has completed a task, so that a first visit
+                # does not start with three questions in a row.
+                if (
+                    requirements.size != TaskSize.TRIVIAL
+                    and ctx.member.skills is None
+                    and ctx.member.total_completed_tasks >= 1
+                ):
+                    slack_client = WebClient(token=token)
+                    ask_skills_question(member, slack_client, slack_interaction)
+                    logger.info(f"Asked member {member_id} for skills before assigning task")
+                    return None
+
         completion = CardCompletionInfo.from_card(picked_card)
         log_id = assign_task_to_member(ctx, picked_card, completion, slack_interaction)
         return log_id
@@ -2264,6 +2285,54 @@ def ask_skill_level_question(
     channel = slack_response.get("channel", "")
     ts = slack_response.get("ts", "")
     return (channel, ts)
+
+
+def ask_skills_question(
+    member: Member,
+    slack_client: WebClient,
+    slack_interaction: SlackInteraction | None = None,
+) -> Optional[tuple[str, str]]:
+    """Ask the member which practical skills they have via Slack.
+
+    Returns the channel and timestamp of the question, or None if it was not asked because the member
+    has another unanswered question or no Slack account.
+    """
+    if has_pending_question(member.member_id):
+        logger.info(f"Member {member.member_id} already has a pending question, not asking again")
+        return None
+
+    email = get_slack_email_for_member(member)
+    slack_user = lookup_slack_user_by_email(slack_client, email)
+    if not slack_user:
+        logger.info(f"Member {member.email} does not have a Slack account linked.")
+        return None
+
+    summary = "Which skills do you have?"
+    text = (
+        f"Hi {member.firstname}! You'll be assigned a small task at the makerspace today. "
+        f"But before we do that, we'd like to know: *{summary}*\n\n"
+        "Pick the things you know in each list. "
+        "This helps us find tasks that suit you, both here and on community days."
+    )
+    blocks = skills_question_blocks(text)
+
+    try:
+        if slack_interaction is not None:
+            slack_response = slack_client.chat_update(
+                channel=slack_interaction.channel.id,
+                ts=slack_interaction.message.ts,
+                text=summary,
+                blocks=blocks,
+            )
+        else:
+            slack_response = slack_client.chat_postMessage(channel=slack_user, text=summary, blocks=blocks)
+    except SlackApiError as e:
+        logger.error(f"Failed to send skills question to #{member.member_number}: {e.response['error']}")
+        raise
+
+    set_pending_question(member.member_id)
+
+    return (slack_response.get("channel", ""), slack_response.get("ts", ""))
 
 
 def ask_delegation_preference_question(member: Member) -> None:

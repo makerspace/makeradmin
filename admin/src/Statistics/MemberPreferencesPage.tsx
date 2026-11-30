@@ -22,6 +22,7 @@ const QUESTION_TYPE_NAMES: Record<string, string> = {
     ROOM_PREFERENCE: "Room Preferences",
     MACHINE_PREFERENCE: "Machine Preferences",
     SKILL_LEVEL: "Self-Reported Skill Level",
+    SKILLS: "Skills",
     TASK_DELEGATION_ENABLED: "Task Delegation",
 };
 
