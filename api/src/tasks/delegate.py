@@ -70,7 +70,7 @@ REDIS_LAST_ID_KEY = "task_delegator_last_id"
 ASSIGNMENT_DELAY_AFTER_START_OF_VISIT = timedelta(minutes=5)
 
 # Increment this when the structure or semantics of MemberTaskInfo changes, to avoid using stale cached data.
-CACHE_VERSION = 8
+CACHE_VERSION = 9
 
 TASK_LOG_CHANNEL = config.get("SLACK_TASK_LOG_CHANNEL_ID")
 if TASK_LOG_CHANNEL == "":
@@ -79,6 +79,10 @@ if TASK_LOG_CHANNEL == "":
 # Duration for which a member is considered "at the space" after having opened a door.
 # If they open a door again, the timer resets.
 DURATION_AT_SPACE_HEURISTIC = timedelta(minutes=90)
+
+# A member who ignored this many tasks in a row gets a new task at most once per [UNRESPONSIVE_ASSIGNMENT_DELAY].
+UNRESPONSIVE_IGNORE_STREAK = 5
+UNRESPONSIVE_ASSIGNMENT_DELAY = timedelta(days=90)
 
 TASK_RESPONSIBLE = "@Aron Granberg"
 
@@ -194,9 +198,15 @@ class MemberTaskInfo:
     # IDs of courses that this member has completed
     completed_courses: set[int]
 
-    # Number of hours spent at the space since the day after the last task was completed
-    # If the member has never completed a task, this will be a very large value.
+    # Time spent at the space since the member last did something for the space, plus a buffer based on the task size.
+    # Both a completed task and "I did something else for the space" count.
+    # If the member has never done either, this will be a very large value.
     time_at_space_since_last_task_completed: timedelta = field(
+        serializer=lambda td: td.total_seconds(), deserializer=lambda seconds: timedelta(seconds=seconds)
+    )
+
+    # Time the member must spend at the space after their last task before they are delegated a new one.
+    rest_after_last_task: timedelta = field(
         serializer=lambda td: td.total_seconds(), deserializer=lambda seconds: timedelta(seconds=seconds)
     )
 
@@ -335,15 +345,33 @@ class MemberTaskInfo:
         if last_completed_task is not None:
             assert len(last_assigned_tasks) > 0
 
-        if last_completed_task:
-            after_last_task = last_completed_task.created_at
+        last_contribution = db_session.execute(
+            select(TaskDelegationLog)
+            .where(
+                TaskDelegationLog.member_id == member_id,
+                TaskDelegationLog.action.in_(("completed", "not_done_did_something_else")),
+                TaskDelegationLog.created_at <= now,
+            )
+            .order_by(TaskDelegationLog.created_at.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+
+        rest_after_last_task = timedelta()
+        if last_contribution:
+            rest_after_last_task = TASK_SIZE_TO_TIME.get(last_contribution.task_size, timedelta())
+            if last_contribution.action == "not_done_did_something_else":
+                # The size of what the member did instead is unknown, and the declined task may have been trivial.
+                # Without a minimum, a member who declined a trivial task gets a new task on their next visit.
+                rest_after_last_task = max(rest_after_last_task, TASK_SIZE_TO_TIME[TaskSize.SMALL])
+
+            after_last_task = last_contribution.created_at
             # Start counting time spent at the space from when the last task was completed, plus some buffer time based on the task size.
             # 1. A member should never be automatically be delegated a task twice in a day
             # 2. If a member spends a lot of time at the space after completing a task, they should get a new task on their next visit
             # 3. If they don't spend much time at the space after completing a task, the may not get a new task on their next visit
             # 4. Larger tasks should have more buffer time, since they likely took more time and effort to complete.
             # 5. Trivial tasks should make the member get a new task immediately.
-            after_last_task += TASK_SIZE_TO_TIME.get(last_completed_task.task_size, timedelta())
+            after_last_task += rest_after_last_task
             # day_after_last_task += timedelta(days=1)
             # day_after_last_task.replace(hour=0, minute=0, second=0, microsecond=0)
 
@@ -436,6 +464,7 @@ class MemberTaskInfo:
             completed_card_ids=completed_card_ids,
             completed_card_names=completed_card_names,
             time_at_space_since_last_task_completed=time_at_space_since_last_task_completed,
+            rest_after_last_task=rest_after_last_task,
             preferred_rooms=preferred_rooms,
             self_reported_skill_level=self_reported_skill_level,
             completed_courses=completed_courses,
@@ -1189,11 +1218,10 @@ def consecutive_ignored_tasks(last_assigned_tasks: list[TaskDelegationLogSimple]
 
 
 def member_recently_received_task(ctx: TaskContext) -> bool:
-    # If a member has completed a task recently, don't assign them another one too soon.
-    # The wait depends on the size of the task
-    if ctx.member.last_completed_task is not None:
-        if ctx.member.time_at_space_since_last_task_completed < TASK_SIZE_TO_TIME[ctx.member.last_completed_task.size]:
-            return True
+    # If a member has completed a task recently, or did something else for the space instead,
+    # don't assign them another one too soon. The wait depends on the size of the task.
+    if ctx.member.time_at_space_since_last_task_completed < ctx.member.rest_after_last_task:
+        return True
 
     last_assigned_task = ctx.member.last_assigned_tasks[0] if ctx.member.last_assigned_tasks else None
     if last_assigned_task is not None:
@@ -1207,9 +1235,12 @@ def member_recently_received_task(ctx: TaskContext) -> bool:
         # It's then no longer assigned or completed, but we still don't want to assign them another task too soon.
         #
         # If the member explicitly wanted a new task, we allow assigning a new task sooner.
-        # If the member has been ignoring tasks, increase the delay by 3x.
+        # Members who keep ignoring tasks are asked less often: they complete under 5% of tasks after 5 ignores in a row.
         base_delay = timedelta(hours=14)
-        if len(consecutive_ignored_tasks(ctx.member.last_assigned_tasks)) >= 3:
+        ignored_in_a_row = len(consecutive_ignored_tasks(ctx.member.last_assigned_tasks))
+        if ignored_in_a_row >= UNRESPONSIVE_IGNORE_STREAK:
+            base_delay = UNRESPONSIVE_ASSIGNMENT_DELAY
+        elif ignored_in_a_row >= 3:
             base_delay *= 3
         if ctx.time - last_assigned_task.created_at < base_delay and last_assigned_task.status != "not_done_rerolled":
             return True
