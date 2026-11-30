@@ -350,7 +350,13 @@ class AccessySession:
 
         user_details = self.get_user_details(accessy_id)
 
-        member = db_session.query(Member).filter(Member.phone == user_details.msisdn).first()
+        # Phone numbers are not unique. Without the deleted_at filter, retiring a duplicate
+        # member record does not stop door visits from being attributed to it.
+        member = (
+            db_session.query(Member)
+            .filter(Member.phone == user_details.msisdn, Member.deleted_at.is_(None))
+            .first()
+        )
         if member is not None:
             redis_connection.set(
                 cache_key,
