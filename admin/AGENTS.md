@@ -11,9 +11,9 @@ React 18 single-page app for staff. Built with webpack, styled with UIkit, serve
 - `src/Components/` holds shared components, `src/Hooks/` shared hooks.
 - `src/i18n/hooks.tsx` exports `useTranslation(namespace)`. `src/i18n/locales.ts` and `src/i18n/generated_locales/` are generated. Do not edit them.
 - `../frontend_common/src` is shared with the member portal and imported as `frontend_common`.
-- `dist/` holds static files that are committed (`index.html`, CSS, fonts). `dist/js/` is build output and is ignored.
+- `dist/` holds static files that are committed (`index.html`, CSS, fonts). `dist/js/` is build output. Git ignores only `dist/js/app.js` and `app.js.map` there.
 
-The global `config` (`config.apiBasePath`) is written to `dist/js/config.js` when the container starts. It is not in the source tree.
+The global `config` (`config.apiBasePath`) is written to `dist/js/config.js` when the container starts. Under `make dev` that file appears in your checkout as untracked. Do not commit it.
 
 ## Conventions
 

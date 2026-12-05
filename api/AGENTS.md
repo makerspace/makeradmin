@@ -21,7 +21,7 @@ Imports are relative to `src/`, for example `from service.db import db_session`.
 - Return plain data. The decorator wraps it as `{"status": "ok", "data": ...}` and commits `db_session`. Do not commit inside a view.
 - Report failures by raising a class from `service/error.py` (`NotFound`, `UnprocessableEntity`, `Forbidden`). Do not build error responses by hand.
 - For list, create, read, update and delete on a model, define an `Entity(Model, ...)` and call `service.entity_routes(...)`. See `membership/views.py`.
-- A new permission is a constant in `service/api_definition.py` that is also added to `ALL_PERMISSIONS`. It is registered at startup. `firstrun.py` gives the admins group every permission, so existing installs get it by running `make firstrun` again. Service accounts and their permissions are in `core/service_users.py`.
+- A new permission is a constant in `service/api_definition.py` that is also added to `ALL_PERMISSIONS`. The `api` container registers it at startup, but no group has it yet. On an existing install, an admin adds it to the admins group in the admin interface, on the group's "Behörigheter" (permissions) tab. Do not suggest `make firstrun` for this: it is for new development setups, and its prompts default to adding fake members and transactions. Mention the new permission in the pull request. Service accounts and their permissions are in `core/service_users.py`.
 
 ## Models and migrations
 

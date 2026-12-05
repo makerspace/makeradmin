@@ -23,16 +23,18 @@ List what changed since the last deploy with `git log --stat <deployed-commit>..
 | `pyproject.toml`, `uv.lock`, `package-lock.json`                             | Longer build                                                                                                     |
 | `config/locale_overrides/`, `config/messages/`                               | Text members see changes. Check that the server has no local edits that `git pull` would conflict with           |
 | `api/src/shop/`                                                              | Production uses live Stripe keys. Check a purchase and the webhook after deploying                               |
+| New constant in `ALL_PERMISSIONS` in `service/api_definition.py`             | Registered when `api` starts, but no group has it. Add it to the admins group in the admin interface             |
 
 ## Steps on the server
 
 Run in the repository checkout on the server.
 
 1. Check that CI is green on the commit being deployed.
-2. Back up the database: `python3 db_backup.py`. It writes `data/db_backup/db_<timestamp>.sql`.
-3. `git pull`
-4. Add any new keys to `.env`.
-5. `./restart.sh`. It builds the images, stops the stack, starts it with `docker-compose.yml` plus `docker-compose.prod.yml`, connects `api`, `admin` and `public` to the `makeradmin-bridge` network, and restarts the `reverse-proxy` container. The site is down between the stop and the start.
+2. Note the commit that is running now, for a rollback: `git rev-parse HEAD`.
+3. Back up the database: `python3 db_backup.py`. It writes `data/db_backup/db_<timestamp>.sql`.
+4. `git pull`
+5. Add any new keys to `.env`.
+6. `./restart.sh`. It builds the images, stops the stack, starts it with `docker-compose.yml` plus `docker-compose.prod.yml`, connects `api`, `admin` and `public` to the `makeradmin-bridge` network, and restarts the `reverse-proxy` container. The site is down between the stop and the start.
 
 ## Verify
 
@@ -44,7 +46,7 @@ Run in the repository checkout on the server.
 
 ## Roll back
 
-- Code only: check out the previous commit and run `./restart.sh` again.
+- Code only: `git checkout <commit noted in step 2>`, then `./restart.sh`. This leaves the checkout without a branch, so run `git checkout main` before the next deploy's `git pull`.
 - A migration that only added tables, columns or enum values can stay; the older code ignores them.
 - A migration that removed or rewrote data needs `python3 db_restore.py <backup file>`. This replaces the whole database, so everything written since the backup is lost. Raise this before the deploy, not after.
 
