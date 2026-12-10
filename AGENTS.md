@@ -50,6 +50,7 @@ Python tests do not run on the host: importing the API code needs the `redis` ho
 
 - Commit subject: imperative mood, starts with a capital letter. The body says what changed and why. Keep formatting changes in their own commit. Full rules are in [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md).
 - Branch from an up-to-date `main`. A workflow pushes "Auto-fix formatting" commits to `main`, so pull before branching.
+- Exception: when the issue's parent issue names a feature branch, branch from that feature branch and open the pull request against it. Never push to a feature branch directly. See [docs/src/dev-guide/feature-branches.md](docs/src/dev-guide/feature-branches.md).
 - Pull request descriptions are short: one sentence on what the change does and why, then a bullet list. No long prose. Use the `open-pr` skill.
 
 ## CI and deployment

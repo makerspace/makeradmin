@@ -19,6 +19,12 @@ Formatting is also checked automatically when opening a pull request.
 
     **You should not modify these files.**
 
+## Pull requests
+
+Most changes branch from `main` and go to `main` through a pull request.
+Larger features that several people work on use a shared feature branch instead.
+See [Working on a feature branch](/docs/src/dev-guide/feature-branches.md).
+
 ## Commits
 
 Commits should follow the following rules, in short:
