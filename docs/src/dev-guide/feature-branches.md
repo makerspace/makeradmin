@@ -35,6 +35,7 @@ An issue without a parent, or whose parent names no feature branch, follows the 
 - CI runs on every pull request, whatever its base branch. The Stripe tests only get their keys for branches in the `makerspace/makeradmin` repository, not for branches in a fork. Ask a maintainer for write access if you need them to run.
 - The author merges after approval, with **Squash and merge**. The pull request title becomes the commit subject, so write it in imperative mood, starting with a capital letter.
 - Nobody pushes to the feature branch directly. Every change reaches it through a pull request.
+- These rules are agreed in the team. GitHub only enforces them if a repository admin adds a ruleset for `feature/**` that requires an approved pull request and passing CI, and blocks force pushes.
 - GitHub only closes an issue from "Closes #123" when the pull request is merged into `main`. Close the issue by hand when your pull request is merged into the feature branch, so the milestone shows the progress.
 
 ## Keep the feature branch up to date with `main`
@@ -46,6 +47,8 @@ An issue without a parent, or whose parent names no feature branch, follows the 
 ## Files that often conflict
 
 - **Migrations** are numbered, and two branches can pick the same number. Before you merge, check the highest number in both the feature branch and `main`, and renumber your migration if needed. Never renumber a migration that is already on `main`, because production may have applied it.
+    - A collision usually shows up when `main` is merged into the feature branch. The coordinator then renumbers the feature's migration and announces it in the feature's Slack thread.
+    - Makeradmin records applied migrations by number only. A database that already ran the old number skips the migration from `main` that now has that number, and runs the renumbered one a second time, without an error. Anyone whose development database ran the old number must recreate it with `make clean-nuke` followed by `make firstrun`. This deletes all local data.
 - **Generated locale files** are never merged by hand. Take either version, then regenerate them as described in `config/AGENTS.md`.
 - **Lock files** (`uv.lock`, `package-lock.json`) are regenerated after the merge, not edited.
 
