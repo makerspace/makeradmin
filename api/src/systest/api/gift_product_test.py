@@ -7,8 +7,9 @@ class GiftProductTest(ApiTest):
     @classmethod
     def setUpClass(self) -> None:
         super().setUpClass()
-        self.api.create_category()
-        self.product = self.api.create_product()
+        self.db.create_category()
+        self.product = self.db.create_product()
+        db_session.commit()
 
     def test_gift_product_creates_a_completed_zero_amount_transaction_per_member(self) -> None:
         members = [self.api.create_member(), self.api.create_member()]
@@ -17,7 +18,7 @@ class GiftProductTest(ApiTest):
         transaction_ids = (
             self.post(
                 "/webshop/gift-product",
-                {"product_id": self.product["id"], "count": 3, "member_ids": member_ids},
+                {"product_id": self.product.id, "count": 3, "member_ids": member_ids},
             )
             .expect(code=200, status="ok")
             .data["transaction_ids"]
