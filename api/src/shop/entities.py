@@ -2,16 +2,14 @@ from datetime import datetime, timezone
 
 from membership.models import Member
 from service.db import db_session
-from service.entity import ASC, DESC, Entity, ExpandField
+from service.entity import ASC, Entity, ExpandField
 from service.error import BadRequest, NotFound
 
 from shop.models import (
-    GiftCard,
     Product,
     ProductAccountsCostCenters,
     ProductAction,
     ProductCategory,
-    ProductGiftCardMapping,
     ProductImage,
     Transaction,
     TransactionAccount,
@@ -114,18 +112,4 @@ product_accounting_entity = Entity(
     default_sort_column="id",
     default_sort_order=ASC,
     search_columns=("cost_center_id", "account_id"),
-)
-
-gift_card_entity = Entity(
-    GiftCard,
-    default_sort_column="id",
-    default_sort_order=DESC,
-    search_columns=("id", "created_at", "status", "email"),
-)
-
-gift_card_content_entity = Entity(
-    ProductGiftCardMapping,
-    default_sort_column="id",
-    default_sort_order=DESC,
-    expand_fields={"product": ExpandField(ProductGiftCardMapping.product, [Product.name])},
 )
