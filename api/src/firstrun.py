@@ -551,6 +551,9 @@ def create_shop_accounts_cost_centers() -> None:
     products = db_session.query(Product).all()
 
     for product in products:
+        # Gift packages get their accounting in create_gift_package_products.
+        if "gift_package" in product.product_metadata:
+            continue
         debits = 100
         credits = 100
         get_or_create(
@@ -567,6 +570,81 @@ def create_shop_accounts_cost_centers() -> None:
             account_id=debits_account.id,
             type=AccountingEntryType.DEBIT.value,
             fraction=debits,
+        )
+
+    db_session.commit()
+
+
+def create_gift_package_products() -> None:
+    banner(BLUE, "Creating Gift Package Products")
+
+    category = get_or_create(
+        ProductCategory, name="Gift packages", defaults=dict(display_order=next_display_order(ProductCategory))
+    )
+    debits_account = get_or_create(
+        TransactionAccount, account="1000", defaults=dict(display_order=1, description="Debits account")
+    )
+    cost_center = get_or_create(
+        TransactionCostCenter,
+        cost_center="MI",
+        defaults=dict(display_order=next_display_order(TransactionCostCenter), description="MI"),
+    )
+    access_account = get_or_create(
+        TransactionAccount,
+        account="3891",
+        defaults=dict(display_order=next_display_order(TransactionAccount), description="Labbmedlemskap"),
+    )
+    starter_account = get_or_create(
+        TransactionAccount,
+        account="3892",
+        defaults=dict(display_order=next_display_order(TransactionAccount), description="Startpaket"),
+    )
+
+    # Package key, name, price, months of access and whether it includes a year of base membership.
+    packages = [
+        ("access_1_month", "Gift package: 1 month access", 400, 1, False),
+        ("access_2_months", "Gift package: 2 months access", 700, 2, False),
+        ("access_3_months", "Gift package: 3 months access", 1000, 3, False),
+        ("access_6_months", "Gift package: 6 months access", 1750, 6, False),
+        ("access_12_months", "Gift package: 12 months access", 3500, 12, False),
+        ("starter_2_months", "Gift package: Starter, 2 months access", 750, 2, True),
+        ("starter_3_months", "Gift package: Starter, 3 months access", 1000, 3, True),
+        ("starter_6_months", "Gift package: Starter, 6 months access", 1950, 6, True),
+    ]
+
+    for key, name, price, months, with_membership in packages:
+        product = get_or_create(
+            Product,
+            name=name,
+            defaults=dict(
+                price=price,
+                unit="st",
+                display_order=next_display_order(Product),
+                category_id=category.id,
+                show=False,
+                product_metadata={"gift_package": key},
+            ),
+        )
+        # A year is 365 days, not 12 times 30.
+        labaccess_days = 365 if months == 12 else 30 * months
+        get_or_create(ProductAction, product_id=product.id, value=labaccess_days, action_type="add_labaccess_days")
+        if with_membership:
+            get_or_create(ProductAction, product_id=product.id, value=365, action_type="add_membership_days")
+
+        get_or_create(
+            ProductAccountsCostCenters,
+            product_id=product.id,
+            account_id=(starter_account if with_membership else access_account).id,
+            cost_center_id=cost_center.id,
+            type=AccountingEntryType.CREDIT.value,
+            fraction=100,
+        )
+        get_or_create(
+            ProductAccountsCostCenters,
+            product_id=product.id,
+            account_id=debits_account.id,
+            type=AccountingEntryType.DEBIT.value,
+            fraction=100,
         )
 
     db_session.commit()
@@ -639,6 +717,7 @@ def firstrun() -> None:
         create_shop_products()
         create_shop_transactions()
         create_shop_accounts_cost_centers()
+        create_gift_package_products()
         create_shop_gift_cards()
 
     banner(
