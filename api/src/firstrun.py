@@ -480,7 +480,7 @@ def create_shop_transactions() -> None:
     )
     index += 1
 
-    # A transaction with member_id as null to represent a gift card.
+    # A transaction without a member (member_id is null).
     transaction = get_or_create(
         Transaction,
         id=index,
@@ -492,7 +492,6 @@ def create_shop_transactions() -> None:
         ),
     )
 
-    # TODO this should be associated with some sort of gift card product later
     transaction_content = get_or_create(
         TransactionContent,
         id=index,
