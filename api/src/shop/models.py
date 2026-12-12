@@ -1,5 +1,6 @@
 import enum
-from datetime import datetime
+import re
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Dict, List, Literal, Optional
 
@@ -10,9 +11,11 @@ from service.error import UnprocessableEntity
 from sqlalchemy import (
     JSON,
     Boolean,
+    Date,
     DateTime,
     Enum,
     ForeignKey,
+    Index,
     Integer,
     LargeBinary,
     Numeric,
@@ -305,6 +308,81 @@ class StripePending(Base):
 
     def __repr__(self) -> str:
         return f"StripePending(id={self.id}, stripe_token={self.stripe_token})"
+
+
+def normalise_gift_code(code: str) -> str:
+    """Return the stored form of a gift code: upper case, without whitespace and hyphens."""
+    return re.sub(r"[\s-]+", "", code).upper()
+
+
+class GiftCode(Base):
+    """
+    A code that gives a package product when a member redeems it.
+
+    `code` is always stored in the form `normalise_gift_code` returns, so `GIFT-AB12-CD34` is stored as
+    `GIFTAB12CD34`. Whether a code has expired is not stored: it follows from `valid_until`, which is the last day the
+    code can be redeemed.
+    """
+
+    __tablename__ = "webshop_gift_codes"
+
+    class Status(str, enum.Enum):
+        active = "active"
+        used = "used"
+        cancelled = "cancelled"
+
+    class Source(str, enum.Enum):
+        campaign = "campaign"
+        admin = "admin"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, nullable=False, autoincrement=True)
+    code: Mapped[str] = mapped_column(String(32), unique=True, nullable=False)
+    product_id: Mapped[int] = mapped_column(Integer, ForeignKey(Product.id), nullable=False)
+    status: Mapped[Status] = mapped_column(default=Status.active)
+    source: Mapped[Source]
+    valid_until: Mapped[date] = mapped_column(Date, nullable=False)
+    # 0 for codes that are given away.
+    price_paid: Mapped[Decimal] = mapped_column(Numeric(precision="15,2"), nullable=False)
+    stripe_payment_id: Mapped[Optional[str]] = mapped_column(String(255))
+    buyer_name: Mapped[Optional[str]] = mapped_column(String(255))
+    buyer_email: Mapped[Optional[str]] = mapped_column(String(255))
+    giver_name: Mapped[Optional[str]] = mapped_column(String(255))
+    receiver_name: Mapped[Optional[str]] = mapped_column(String(255))
+    note: Mapped[Optional[str]] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+    redeemed_by_member_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey(Member.member_id))
+    redeemed_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
+    redeemed_transaction_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey(Transaction.id))
+    cancelled_by_member_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey(Member.member_id))
+    cancelled_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
+
+    @validates("code")
+    def validate_code(self, key: Any, value: str) -> str:
+        code = normalise_gift_code(value)
+        if not code:
+            raise ValueError("gift code is empty")
+        return code
+
+    def __repr__(self) -> str:
+        return f"GiftCode(id={self.id}, code={self.code}, status={self.status}, valid_until={self.valid_until})"
+
+
+class GiftCodeAttempt(Base):
+    """A failed attempt to redeem a gift code. The typed code is not stored."""
+
+    __tablename__ = "webshop_gift_code_attempts"
+    __table_args__ = (
+        Index("gift_code_attempts_member_created_index", "member_id", "created_at"),
+        Index("gift_code_attempts_ip_created_index", "ip_address", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, nullable=False, autoincrement=True)
+    member_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey(Member.member_id))
+    ip_address: Mapped[str] = mapped_column(String(45), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+
+    def __repr__(self) -> str:
+        return f"GiftCodeAttempt(id={self.id}, member_id={self.member_id}, created_at={self.created_at})"
 
 
 # https://stackoverflow.com/questions/67149505/how-do-i-make-sqlalchemy-backref-work-without-creating-an-orm-object
