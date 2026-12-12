@@ -1,9 +1,11 @@
 from decimal import Decimal
+from unittest.mock import patch
 
 import membership.models
 import shop.models
+from basic_types.enums import PriceLevel
 from service.db import db_session
-from service.error import BadRequest
+from service.error import BadRequest, NotFound
 from shop.transactions import CartItem, Purchase, create_transaction, get_source_transaction
 from test_aid.test_base import FlaskTestBase
 
@@ -65,6 +67,43 @@ class GiftPackagePurchaseTest(FlaskTestBase):
             create_transaction(member_id=member.member_id, purchase=purchase)
 
         self.assertEqual(0, db_session.query(shop.models.Transaction).count())
+
+    def test_gift_package_with_null_value_cannot_be_purchased(self) -> None:
+        member = self.db.create_member()
+        purchase, _ = self.create_purchase(show=False, product_metadata={"gift_package": None})
+
+        with self.assertRaises(BadRequest):
+            create_transaction(member_id=member.member_id, purchase=purchase)
+
+        self.assertEqual(0, db_session.query(shop.models.Transaction).count())
+
+    def test_gift_package_after_other_product_is_refused_before_any_stripe_call(self) -> None:
+        member = self.db.create_member(price_level=PriceLevel.LowIncomeDiscount.value)
+        purchase, _ = self.create_purchase(product_metadata={"gift_package": "access_1_month"})
+        discounted = self.db.create_product(
+            price=Decimal("50"), product_metadata={"allowed_price_levels": [PriceLevel.LowIncomeDiscount.value]}
+        )
+        db_session.commit()
+        purchase.cart.insert(0, CartItem(discounted.id, 1))
+
+        # An empty discount cache makes the discount lookup of the first product ask Stripe for coupons.
+        with (
+            patch.dict("shop.stripe_discounts.DISCOUNT_FRACTIONS", {level: None for level in PriceLevel}),
+            patch("shop.stripe_discounts.stripe.Coupon.list") as coupon_list,
+        ):
+            with self.assertRaises(BadRequest):
+                create_transaction(member_id=member.member_id, purchase=purchase)
+
+        coupon_list.assert_not_called()
+        self.assertEqual(0, db_session.query(shop.models.Transaction).count())
+
+    def test_unknown_product_before_gift_package_is_not_found(self) -> None:
+        member = self.db.create_member()
+        purchase, product = self.create_purchase(product_metadata={"gift_package": "access_1_month"})
+        purchase.cart.insert(0, CartItem(product.id + 1000, 1))
+
+        with self.assertRaises(NotFound):
+            create_transaction(member_id=member.member_id, purchase=purchase)
 
     def test_hidden_product_that_is_not_a_gift_package_can_be_purchased(self) -> None:
         member = self.db.create_member()

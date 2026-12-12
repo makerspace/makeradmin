@@ -369,7 +369,29 @@ def payment_success(transaction: Transaction) -> None:
     ship_orders(ship_add_labaccess=LABACCESS_SHIPS_IMMEDIATELY_ON_PURCHASE, transaction_filter=transaction)
 
 
+def refuse_gift_packages(cart: List[CartItem]) -> None:
+    """
+    Gift packages are given through gift codes, so they cannot be bought directly. Any product that has the
+    gift_package key is refused, whatever the value. This runs before anything else is done for the cart.
+    """
+    products = {
+        product.id: product
+        for product in db_session.query(Product)
+        .filter(Product.id.in_([item.id for item in cart]), Product.deleted_at.is_(None))
+        .all()
+    }
+    for item in cart:
+        product = products.get(item.id)
+        if product is None:
+            # Unknown products are reported by the cart loop, in the same order as the other checks.
+            return
+        if MakerspaceMetadataKeys.GIFT_PACKAGE.value in product.product_metadata:
+            raise BadRequest(message=f"Product {item.id} is a gift package and cannot be purchased directly.")
+
+
 def process_cart(member_id: int, cart: List[CartItem]) -> Tuple[Decimal, List[TransactionContent]]:
+    refuse_gift_packages(cart)
+
     contents = []
     labaccess_in_cart = False
     base_membership_in_cart = False
@@ -393,10 +415,6 @@ def process_cart(member_id: int, cart: List[CartItem]) -> Tuple[Decimal, List[Tr
 
             if product.price < 0:
                 raise InternalServerError(log=f"Product {product_id} has a negative price.")
-
-            # Gift packages are given through gift codes, so they cannot be bought directly.
-            if product.get_metadata(MakerspaceMetadataKeys.GIFT_PACKAGE, None) is not None:
-                raise BadRequest(message=f"Product {product_id} is a gift package and cannot be purchased directly.")
 
             count = item.count
 
