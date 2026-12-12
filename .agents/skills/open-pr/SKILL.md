@@ -5,11 +5,13 @@ description: Prepare and open a pull request against makerspace/makeradmin - for
 
 # Open a pull request
 
-Push and open the pull request only when the developer has asked for one. Never push to `main`.
+Push and open the pull request only when the developer has asked for one. Never push to `main` or to a feature branch.
+
+The base branch is `main`, unless the issue's parent issue names a feature branch. Then the base is that feature branch, as described in `docs/src/dev-guide/feature-branches.md`. Below, `<base>` means that branch.
 
 ## Before opening
 
-1. Work on a branch created from an up-to-date `main`. A workflow pushes formatting commits to `main`, so pull first.
+1. Work on a branch created from an up-to-date `<base>`. A workflow pushes formatting commits to `main`, so pull first.
 2. Format. With the virtual environment active, run `make format`. Without it:
 
     ```bash
@@ -25,7 +27,7 @@ Push and open the pull request only when the developer has asked for one. Never 
     | `config/locales`, `config/locale_overrides`           | the `update-locales` skill |
     | `docs/`                                               | `make dev-docs` and look   |
 
-4. Read the full diff against `main`. Remove unrelated changes, debug output and commented-out code. Check that no `.env` values, database dumps or files under `data/` are included.
+4. Read the full diff against `<base>`. Remove unrelated changes, debug output and commented-out code. Check that no `.env` values, database dumps or files under `data/` are included.
 5. Commit. Subject in imperative mood starting with a capital letter; body says what and why. Formatting-only changes go in their own commit.
 
 ## Title and description
@@ -58,7 +60,7 @@ The description is short. One sentence on what the change does and why, then bul
 ## Open it
 
 ```bash
-gh pr create --base main --title "<title>" --body-file <file>
+gh pr create --base <base> --title "<title>" --body-file <file>
 ```
 
 Add the labels that fit from the repository's existing ones, such as `admin`, `public` or `docs`.
