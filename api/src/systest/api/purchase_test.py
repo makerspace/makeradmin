@@ -3,6 +3,8 @@ from logging import getLogger
 
 import stripe
 from membership.models import Span
+from service.db import db_session
+from shop.models import Transaction
 from shop.transactions import CartItem, Purchase
 from test_aid.systest_base import VALID_3DS_CARD_NO, VALID_NON_3DS_CARD_NO, ApiShopTestMixin, ApiTest, retry
 
@@ -192,3 +194,29 @@ class PurchaseTest(ApiShopTestMixin, ApiTest):
         enddate = startdate - timedelta(days=30)
         self.db.create_span(member=member, type=Span.MEMBERSHIP, startdate=startdate, enddate=enddate)
         self.post("/webshop/pay", purchase.to_dict(), token=token.access_token).expect(code=400)
+
+
+class GiftPackagePayTest(ApiTest):
+    """The refusal happens before any call to Stripe, so these tests do not need Stripe keys."""
+
+    def test_gift_package_cannot_be_purchased_through_pay(self) -> None:
+        category = self.db.create_category()
+        package = self.db.create_product(
+            price=700,
+            unit="st",
+            category_id=category.id,
+            show=False,
+            product_metadata={"gift_package": "access_2_months"},
+        )
+        member = self.db.create_member()
+        token = self.db.create_access_token(user_id=member.member_id)
+        purchase = Purchase(
+            cart=[CartItem(package.id, 1)],
+            expected_sum="700",
+            stripe_payment_method_id="not_used",
+        )
+
+        self.post("/webshop/pay", purchase.to_dict(), token=token.access_token).expect(code=400)
+
+        db_session.rollback()
+        self.assertEqual(0, db_session.query(Transaction).filter(Transaction.member_id == member.member_id).count())

@@ -394,6 +394,10 @@ def process_cart(member_id: int, cart: List[CartItem]) -> Tuple[Decimal, List[Tr
             if product.price < 0:
                 raise InternalServerError(log=f"Product {product_id} has a negative price.")
 
+            # Gift packages are given through gift codes, so they cannot be bought directly.
+            if product.get_metadata(MakerspaceMetadataKeys.GIFT_PACKAGE, None) is not None:
+                raise BadRequest(message=f"Product {product_id} is a gift package and cannot be purchased directly.")
+
             count = item.count
 
             if count <= 0:
