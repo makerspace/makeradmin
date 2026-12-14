@@ -366,7 +366,8 @@ class GiftCode(Base):
         return code
 
     def __repr__(self) -> str:
-        return f"GiftCode(id={self.id}, code={self.code}, status={self.status}, valid_until={self.valid_until})"
+        # The code grants access, so it is left out, as PasswordResetToken leaves out its token.
+        return f"GiftCode(id={self.id}, status={self.status}, valid_until={self.valid_until})"
 
 
 class GiftCodeAttempt(Base):
