@@ -1,17 +1,20 @@
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Any
+from typing import Any, Optional
 from uuid import uuid4
 
+from membership.models import Member
 from service.db import db_session
-from shop.models import GiftCode
-from sqlalchemy import insert, text, update
+from shop.models import GiftCode, GiftCodeAttempt, Transaction
+from shop.pay import cleanup_pending_members
+from sqlalchemy import delete, insert, select, text, update
 from sqlalchemy.exc import DBAPIError
 from test_aid.systest_base import SystestBase
 
 CHECK_VIOLATED = 3819  # MySQL error for a failed check constraint.
 DUPLICATE_ENTRY = 1062  # MySQL error for a duplicate key.
 DATA_TOO_LONG = 1406  # MySQL error for a value longer than the column.
+CANNOT_DELETE_PARENT = 1451  # MySQL error for deleting a row that another row still references.
 DATA_TRUNCATED = 1265  # MySQL error for a value that is not in an enum.
 
 
@@ -204,3 +207,177 @@ class GiftCodeConstraintTest(SystestBase):
         self.assertEqual(DATA_TRUNCATED, cm.exception.orig.args[0])
 
         self.assertEqual(3, len(self.stored_codes()))
+
+
+class GiftCodeForeignKeyTest(SystestBase):
+    """
+    Deleting a member or a transaction that a gift code or a failed attempt points to clears the reference and keeps
+    the row. Registration hard-deletes pending members and their transactions (`cleanup_pending_members`), so a
+    reference that blocked the delete would make every later signup fail.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.category = self.db.create_category()
+        self.product = self.db.create_product(category_id=self.category.id)
+        db_session.commit()
+        self.code_prefix = f"GIFTFK{uuid4().hex[:8].upper()}"
+        self.ip_address = uuid4().hex[:32]
+        self.member_ids: list[int] = []
+
+    def tearDown(self) -> None:
+        db_session.rollback()
+        db_session.execute(delete(GiftCode).where(GiftCode.product_id == self.product.id))
+        db_session.execute(delete(GiftCodeAttempt).where(GiftCodeAttempt.ip_address == self.ip_address))
+        db_session.execute(delete(Transaction).where(Transaction.member_id.in_(self.member_ids)))
+        db_session.execute(delete(Member).where(Member.member_id.in_(self.member_ids)))
+        self.db.delete_product(self.product.id)
+        self.db.delete_category(self.category.id)
+        db_session.commit()
+        super().tearDown()
+
+    def create_member(self, **kwargs: Any) -> int:
+        member_id = self.db.create_member(**kwargs).member_id
+        self.member_ids.append(member_id)
+        return member_id
+
+    def create_transaction(self, member_id: int) -> int:
+        return self.db.create_transaction(member_id=member_id).id
+
+    def create_code(self, suffix: str, **kwargs: Any) -> int:
+        values: dict[str, Any] = dict(
+            code=f"{self.code_prefix}{suffix}",
+            product_id=self.product.id,
+            status=GiftCode.Status.active,
+            source=GiftCode.Source.admin,
+            valid_until=date(2027, 2, 28),
+            price_paid=Decimal("0"),
+        )
+        values.update(kwargs)
+        code_id = db_session.execute(insert(GiftCode).values(**values)).inserted_primary_key[0]
+        db_session.commit()
+        return code_id
+
+    def create_attempt(self, member_id: Optional[int]) -> int:
+        attempt_id = db_session.execute(
+            insert(GiftCodeAttempt).values(member_id=member_id, ip_address=self.ip_address)
+        ).inserted_primary_key[0]
+        db_session.commit()
+        return attempt_id
+
+    def gift_code_row(self, code_id: int) -> Optional[Any]:
+        db_session.rollback()  # Read the committed state, not a snapshot from before the delete.
+        return db_session.execute(select(GiftCode).where(GiftCode.id == code_id)).scalars().one_or_none()
+
+    def attempt_row(self, attempt_id: int) -> Optional[Any]:
+        db_session.rollback()
+        return (
+            db_session.execute(select(GiftCodeAttempt).where(GiftCodeAttempt.id == attempt_id)).scalars().one_or_none()
+        )
+
+    def test_deleting_the_redeeming_member_clears_redeemed_by_member_id(self) -> None:
+        member_id = self.create_member()
+        code_id = self.create_code("AAAA0001", status=GiftCode.Status.redeemed, redeemed_by_member_id=member_id)
+
+        db_session.execute(delete(Member).where(Member.member_id == member_id))
+        db_session.commit()
+
+        code = self.gift_code_row(code_id)
+        self.assertIsNotNone(code)
+        self.assertIsNone(code.redeemed_by_member_id)
+        self.assertEqual(GiftCode.Status.redeemed, code.status)
+
+    def test_deleting_the_cancelling_member_clears_cancelled_by_member_id(self) -> None:
+        member_id = self.create_member()
+        code_id = self.create_code("AAAA0002", status=GiftCode.Status.cancelled, cancelled_by_member_id=member_id)
+
+        db_session.execute(delete(Member).where(Member.member_id == member_id))
+        db_session.commit()
+
+        code = self.gift_code_row(code_id)
+        self.assertIsNotNone(code)
+        self.assertIsNone(code.cancelled_by_member_id)
+        self.assertEqual(GiftCode.Status.cancelled, code.status)
+
+    def test_deleting_the_redemption_transaction_clears_redeemed_transaction_id(self) -> None:
+        member_id = self.create_member()
+        transaction_id = self.create_transaction(member_id)
+        code_id = self.create_code(
+            "AAAA0003",
+            status=GiftCode.Status.redeemed,
+            redeemed_by_member_id=member_id,
+            redeemed_transaction_id=transaction_id,
+        )
+
+        db_session.execute(delete(Transaction).where(Transaction.id == transaction_id))
+        db_session.commit()
+
+        code = self.gift_code_row(code_id)
+        self.assertIsNotNone(code)
+        self.assertIsNone(code.redeemed_transaction_id)
+        self.assertEqual(member_id, code.redeemed_by_member_id)
+
+    def test_deleting_the_member_of_an_attempt_clears_member_id(self) -> None:
+        member_id = self.create_member()
+        attempt_id = self.create_attempt(member_id)
+        anonymous_attempt_id = self.create_attempt(None)
+
+        db_session.execute(delete(Member).where(Member.member_id == member_id))
+        db_session.commit()
+
+        attempt = self.attempt_row(attempt_id)
+        self.assertIsNotNone(attempt)
+        self.assertIsNone(attempt.member_id)
+        self.assertEqual(self.ip_address, attempt.ip_address)
+        self.assertIsNotNone(self.attempt_row(anonymous_attempt_id))
+
+    def test_deleting_a_member_leaves_codes_and_attempts_of_other_members(self) -> None:
+        member_id = self.create_member()
+        other_id = self.create_member()
+        code_id = self.create_code("AAAA0004", redeemed_by_member_id=other_id)
+        attempt_id = self.create_attempt(other_id)
+
+        db_session.execute(delete(Member).where(Member.member_id == member_id))
+        db_session.commit()
+
+        self.assertEqual(other_id, self.gift_code_row(code_id).redeemed_by_member_id)
+        self.assertEqual(other_id, self.attempt_row(attempt_id).member_id)
+
+    def test_deleting_the_product_of_a_code_is_still_refused(self) -> None:
+        # Only the member and transaction references are cleared. A code without its product would be useless.
+        self.create_code("AAAA0005")
+
+        with self.assertRaises(DBAPIError) as cm:
+            self.db.delete_product(self.product.id)
+            db_session.commit()
+        db_session.rollback()
+
+        self.assertEqual(CANNOT_DELETE_PARENT, cm.exception.orig.args[0])
+
+    def test_cleanup_pending_members_keeps_codes_and_attempts_of_a_stale_pending_member(self) -> None:
+        two_hours_ago = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=2)
+        pending_id = self.create_member(pending_activation=True, created_at=two_hours_ago)
+        transaction_id = self.create_transaction(pending_id)
+        code_id = self.create_code(
+            "AAAA0006",
+            status=GiftCode.Status.redeemed,
+            redeemed_by_member_id=pending_id,
+            redeemed_transaction_id=transaction_id,
+            cancelled_by_member_id=pending_id,
+        )
+        attempt_id = self.create_attempt(pending_id)
+
+        cleanup_pending_members(f"{uuid4().hex}@example.com")
+        db_session.commit()
+
+        db_session.rollback()
+        self.assertIsNone(db_session.get(Member, pending_id))
+        self.assertIsNone(db_session.get(Transaction, transaction_id))
+        code = self.gift_code_row(code_id)
+        self.assertIsNotNone(code)
+        self.assertIsNone(code.redeemed_by_member_id)
+        self.assertIsNone(code.redeemed_transaction_id)
+        self.assertIsNone(code.cancelled_by_member_id)
+        attempt = self.attempt_row(attempt_id)
+        self.assertIsNotNone(attempt)
+        self.assertIsNone(attempt.member_id)
