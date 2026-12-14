@@ -30,6 +30,10 @@ class MakerspaceMetadataKeys(Enum):
     # Used in the webshop for special products
     SPECIAL_PRODUCT_ID = "special_product_id"
 
+    # Marks a product as a gift package. The value says which package it is, for example "access_3_months".
+    # Gift packages are given through gift codes and cannot be bought directly in the webshop.
+    GIFT_PACKAGE = "gift_package"
+
     # A product may specify this to indicate which discounts are applicable.
     # If this is not specified, no discounts will apply.
     # The 'normal' price level is always allowed regardless of this setting.
