@@ -8,7 +8,7 @@ CREATE TABLE `webshop_gift_codes` (
     `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
     `code` varchar(32) NOT NULL,
     `product_id` int(10) unsigned NOT NULL,
-    `status` enum('active','used','cancelled') NOT NULL,
+    `status` enum('active','redeemed','cancelled') NOT NULL,
     `source` enum('campaign','admin') NOT NULL,
     `valid_until` date NOT NULL,
     `price_paid` decimal(15,2) NOT NULL,

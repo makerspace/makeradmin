@@ -67,7 +67,7 @@ class GiftCodeTest(FlaskTestBase):
         gift_code = self.add_code(
             "GIFT-FULL-0001",
             source=GiftCode.Source.campaign,
-            status=GiftCode.Status.used,
+            status=GiftCode.Status.redeemed,
             price_paid=Decimal("1499.50"),
             stripe_payment_id="pi_test_123",
             buyer_name="Bea Buyer",
@@ -82,7 +82,7 @@ class GiftCodeTest(FlaskTestBase):
 
         stored = db_session.get(GiftCode, gift_code.id)
         self.assertEqual(GiftCode.Source.campaign, stored.source)
-        self.assertEqual(GiftCode.Status.used, stored.status)
+        self.assertEqual(GiftCode.Status.redeemed, stored.status)
         self.assertEqual(Decimal("1499.50"), Decimal(str(stored.price_paid)))
         self.assertEqual("pi_test_123", stored.stripe_payment_id)
         self.assertEqual("Bea Buyer", stored.buyer_name)

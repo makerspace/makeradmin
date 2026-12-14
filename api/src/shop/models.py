@@ -330,7 +330,7 @@ class GiftCode(Base):
 
     class Status(str, enum.Enum):
         active = "active"
-        used = "used"
+        redeemed = "redeemed"
         cancelled = "cancelled"
 
     class Source(str, enum.Enum):

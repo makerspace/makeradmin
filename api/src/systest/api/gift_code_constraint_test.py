@@ -12,6 +12,7 @@ from test_aid.systest_base import SystestBase
 CHECK_VIOLATED = 3819  # MySQL error for a failed check constraint.
 DUPLICATE_ENTRY = 1062  # MySQL error for a duplicate key.
 DATA_TOO_LONG = 1406  # MySQL error for a value longer than the column.
+DATA_TRUNCATED = 1265  # MySQL error for a value that is not in an enum.
 
 
 class GiftCodeConstraintTest(SystestBase):
@@ -188,3 +189,18 @@ class GiftCodeConstraintTest(SystestBase):
                 self.assertEqual(CHECK_VIOLATED, cm.exception.orig.args[0])
 
         self.assertEqual([f"{self.code_prefix}AB12CD34"], self.stored_codes())
+
+    def test_status_redeemed_is_accepted_and_used_is_refused(self) -> None:
+        for status in ("active", "redeemed", "cancelled"):
+            with self.subTest(status=status):
+                db_session.execute(
+                    insert(GiftCode).values(**self.row(f"{self.code_prefix}{status.upper()}", status=status))
+                )
+                db_session.commit()
+
+        with self.assertRaises(DBAPIError) as cm:
+            db_session.execute(insert(GiftCode).values(**self.row(f"{self.code_prefix}USED", status="used")))
+        db_session.rollback()
+        self.assertEqual(DATA_TRUNCATED, cm.exception.orig.args[0])
+
+        self.assertEqual(3, len(self.stored_codes()))
