@@ -11,6 +11,7 @@ from test_aid.systest_base import SystestBase
 
 CHECK_VIOLATED = 3819  # MySQL error for a failed check constraint.
 DUPLICATE_ENTRY = 1062  # MySQL error for a duplicate key.
+DATA_TOO_LONG = 1406  # MySQL error for a value longer than the column.
 
 
 class GiftCodeConstraintTest(SystestBase):
@@ -76,6 +77,39 @@ class GiftCodeConstraintTest(SystestBase):
 
         self.assertEqual(["0123456789"], self.stored_codes())
 
+    def test_empty_code_is_refused(self) -> None:
+        self.assert_refused("")
+
+        self.assertEqual([], self.stored_codes())
+
+    def test_longest_code_is_accepted_and_one_longer_is_refused(self) -> None:
+        longest = (self.code_prefix + "A" * 32)[:32]
+        self.insert_code(longest)
+
+        self.assert_refused(longest + "B", DATA_TOO_LONG)
+
+        self.assertEqual([longest], self.stored_codes())
+
+    def test_non_ascii_upper_case_code_is_accepted(self) -> None:
+        code = f"{self.code_prefix}ÅÄÖ"
+        self.insert_code(code)
+
+        self.assertEqual([code], self.stored_codes())
+
+    def test_longest_code_of_two_byte_characters_is_accepted(self) -> None:
+        # The column is 32 characters, not 32 bytes.
+        code = "Å" * 32
+        self.insert_code(code)
+
+        self.assertEqual([code], self.stored_codes())
+
+    def test_non_ascii_lower_case_code_is_refused(self) -> None:
+        for code in (f"{self.code_prefix}åäö", f"{self.code_prefix}ÅäÖ", f"{self.code_prefix}é1"):
+            with self.subTest(code=code):
+                self.assert_refused(code)
+
+        self.assertEqual([], self.stored_codes())
+
     def test_lower_case_code_is_refused(self) -> None:
         for code in (
             f"{self.code_prefix}ab12cd34",
@@ -122,6 +156,14 @@ class GiftCodeConstraintTest(SystestBase):
 
         self.assert_refused(f"{self.code_prefix}AB12CD34", DUPLICATE_ENTRY)
 
+    def test_code_that_differs_only_in_accents_is_a_duplicate(self) -> None:
+        # The unique key uses an accent insensitive collation, so `Å` and `A` are the same letter there.
+        self.insert_code(f"{self.code_prefix}AB12CD34")
+
+        self.assert_refused(f"{self.code_prefix}ÅB12CD34", DUPLICATE_ENTRY)
+
+        self.assertEqual([f"{self.code_prefix}AB12CD34"], self.stored_codes())
+
     def test_bulk_insert_with_one_bad_code_stores_nothing(self) -> None:
         rows = [
             self.row(f"{self.code_prefix}AAAA0001"),
@@ -138,7 +180,7 @@ class GiftCodeConstraintTest(SystestBase):
     def test_bulk_update_to_bad_code_is_refused(self) -> None:
         self.insert_code(f"{self.code_prefix}AB12CD34")
 
-        for code in (f"{self.code_prefix}ab12cd34", f"{self.code_prefix}AB12-CD34"):
+        for code in (f"{self.code_prefix}ab12cd34", f"{self.code_prefix}AB12-CD34", ""):
             with self.subTest(code=code):
                 with self.assertRaises(DBAPIError) as cm:
                     db_session.execute(update(GiftCode).where(GiftCode.product_id == self.product.id).values(code=code))

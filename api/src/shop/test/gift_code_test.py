@@ -67,7 +67,7 @@ class GiftCodeTest(FlaskTestBase):
         gift_code = self.add_code(
             "GIFT-FULL-0001",
             source=GiftCode.Source.campaign,
-            status=GiftCode.Status.used,
+            status=GiftCode.Status.redeemed,
             price_paid=Decimal("1499.50"),
             stripe_payment_id="pi_test_123",
             buyer_name="Bea Buyer",
@@ -82,7 +82,7 @@ class GiftCodeTest(FlaskTestBase):
 
         stored = db_session.get(GiftCode, gift_code.id)
         self.assertEqual(GiftCode.Source.campaign, stored.source)
-        self.assertEqual(GiftCode.Status.used, stored.status)
+        self.assertEqual(GiftCode.Status.redeemed, stored.status)
         self.assertEqual(Decimal("1499.50"), Decimal(str(stored.price_paid)))
         self.assertEqual("pi_test_123", stored.stripe_payment_id)
         self.assertEqual("Bea Buyer", stored.buyer_name)
@@ -132,6 +132,20 @@ class GiftCodeTest(FlaskTestBase):
         db_session.commit()
 
         self.assertEqual("GIFTLATER0002", db_session.get(GiftCode, gift_code.id).code)
+
+    def test_non_ascii_code_is_normalised(self) -> None:
+        self.assertEqual("GIFTÅÄÖ0001", normalise_gift_code("gift-åäö 0001"))
+        self.assertEqual("ÉCOLE", normalise_gift_code("école"))
+
+    def test_repr_does_not_contain_the_code(self) -> None:
+        gift_code = self.add_code("GIFT-REPR-0001")
+
+        for text in (repr(gift_code), str(gift_code), f"{gift_code}", f"{gift_code!r}"):
+            self.assertNotIn("GIFTREPR0001", text)
+            self.assertNotIn("REPR", text)
+        self.assertIn(f"id={gift_code.id}", repr(gift_code))
+        self.assertIn("active", repr(gift_code))
+        self.assertIn("2027-02-28", repr(gift_code))
 
     def test_normalise_gift_code_keeps_gift_prefix(self) -> None:
         self.assertEqual("GIFTAB12CD34", normalise_gift_code("GIFT-AB12-CD34"))

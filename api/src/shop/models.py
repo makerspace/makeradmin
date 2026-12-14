@@ -325,8 +325,8 @@ class GiftCode(Base):
     """
 
     __tablename__ = "webshop_gift_codes"
-    # The migration also has a check constraint on `code` (no whitespace or hyphens, upper case) that is not mirrored
-    # here: it uses MySQL functions that SQLite, which the unit tests use, cannot evaluate.
+    # The migration also has a check constraint on `code` (not empty, no whitespace or hyphens, upper case) that is not
+    # mirrored here: it uses MySQL functions that SQLite, which the unit tests use, cannot evaluate.
 
     class Status(str, enum.Enum):
         active = "active"

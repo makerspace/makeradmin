@@ -1,9 +1,9 @@
 -- Add gift codes that give a package product, and a log of failed redemption attempts.
--- Codes are stored upper case without whitespace or hyphens, and the check constraint makes the database refuse any
--- other form, also when a row is written without going through the model's normalisation. The unique key on the code
--- uses a case insensitive collation, so it refuses a second code that differs only in case. The binary collation in
--- the check makes the upper case test case sensitive, because under the table's collation `code = UPPER(code)` is
--- always true.
+-- Codes are stored non-empty, upper case and without whitespace or hyphens, and the check constraint makes the
+-- database refuse any other form, also when a row is written without going through the model's normalisation. The
+-- unique key on the code uses a case insensitive collation, so it refuses a second code that differs only in case.
+-- The binary collation in the check makes the upper case test case sensitive, because under the table's collation
+-- `code = UPPER(code)` is always true.
 CREATE TABLE `webshop_gift_codes` (
     `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
     `code` varchar(32) NOT NULL,
@@ -31,7 +31,8 @@ CREATE TABLE `webshop_gift_codes` (
     KEY `gift_codes_redeemed_transaction_id_index` (`redeemed_transaction_id`),
     KEY `gift_codes_cancelled_by_member_id_index` (`cancelled_by_member_id`),
     CONSTRAINT `gift_codes_code_normalised` CHECK (
-        NOT REGEXP_LIKE(`code`, '[\\s-]')
+        CHAR_LENGTH(`code`) > 0
+        AND NOT REGEXP_LIKE(`code`, '[\\s-]')
         AND `code` COLLATE utf8mb4_bin = UPPER(`code`) COLLATE utf8mb4_bin
     ),
     CONSTRAINT `gift_codes_product_id_foreign` FOREIGN KEY (`product_id`) REFERENCES `webshop_products` (`id`),
