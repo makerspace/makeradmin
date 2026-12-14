@@ -383,8 +383,8 @@ def refuse_gift_packages(cart: List[CartItem]) -> None:
     for item in cart:
         product = products.get(item.id)
         if product is None:
-            # Unknown products are reported by the cart loop, in the same order as the other checks.
-            return
+            # The cart loop reports unknown products as not found.
+            continue
         if MakerspaceMetadataKeys.GIFT_PACKAGE.value in product.product_metadata:
             raise BadRequest(message=f"Product {item.id} is a gift package and cannot be purchased directly.")
 

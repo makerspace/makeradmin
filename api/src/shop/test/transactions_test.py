@@ -97,10 +97,20 @@ class GiftPackagePurchaseTest(FlaskTestBase):
         coupon_list.assert_not_called()
         self.assertEqual(0, db_session.query(shop.models.Transaction).count())
 
-    def test_unknown_product_before_gift_package_is_not_found(self) -> None:
+    def test_gift_package_after_unknown_product_is_refused(self) -> None:
         member = self.db.create_member()
         purchase, product = self.create_purchase(product_metadata={"gift_package": "access_1_month"})
         purchase.cart.insert(0, CartItem(product.id + 1000, 1))
+
+        with self.assertRaises(BadRequest):
+            create_transaction(member_id=member.member_id, purchase=purchase)
+
+        self.assertEqual(0, db_session.query(shop.models.Transaction).count())
+
+    def test_unknown_product_is_not_found(self) -> None:
+        member = self.db.create_member()
+        purchase, product = self.create_purchase()
+        purchase.cart[0] = CartItem(product.id + 1000, 1)
 
         with self.assertRaises(NotFound):
             create_transaction(member_id=member.member_id, purchase=purchase)
