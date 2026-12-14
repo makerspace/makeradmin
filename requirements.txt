@@ -1,5 +1,0 @@
-requests
-pip
-ruff==0.6.9
-pre-commit
--r api/requirements.txt
