@@ -4,6 +4,9 @@
 -- unique key on the code uses a case insensitive collation, so it refuses a second code that differs only in case.
 -- The binary collation in the check makes the upper case test case sensitive, because under the table's collation
 -- `code = UPPER(code)` is always true.
+-- The references to members and transactions are cleared (ON DELETE SET NULL) when the member or transaction is
+-- deleted, so the code or attempt stays. Registration hard-deletes pending members and their transactions, and a
+-- reference that blocked that delete would make every later signup fail. The reference to the product is kept as is.
 CREATE TABLE `webshop_gift_codes` (
     `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
     `code` varchar(32) NOT NULL,
@@ -36,9 +39,9 @@ CREATE TABLE `webshop_gift_codes` (
         AND `code` COLLATE utf8mb4_bin = UPPER(`code`) COLLATE utf8mb4_bin
     ),
     CONSTRAINT `gift_codes_product_id_foreign` FOREIGN KEY (`product_id`) REFERENCES `webshop_products` (`id`),
-    CONSTRAINT `gift_codes_redeemed_by_member_id_foreign` FOREIGN KEY (`redeemed_by_member_id`) REFERENCES `membership_members` (`member_id`),
-    CONSTRAINT `gift_codes_redeemed_transaction_id_foreign` FOREIGN KEY (`redeemed_transaction_id`) REFERENCES `webshop_transactions` (`id`),
-    CONSTRAINT `gift_codes_cancelled_by_member_id_foreign` FOREIGN KEY (`cancelled_by_member_id`) REFERENCES `membership_members` (`member_id`)
+    CONSTRAINT `gift_codes_redeemed_by_member_id_foreign` FOREIGN KEY (`redeemed_by_member_id`) REFERENCES `membership_members` (`member_id`) ON DELETE SET NULL,
+    CONSTRAINT `gift_codes_redeemed_transaction_id_foreign` FOREIGN KEY (`redeemed_transaction_id`) REFERENCES `webshop_transactions` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `gift_codes_cancelled_by_member_id_foreign` FOREIGN KEY (`cancelled_by_member_id`) REFERENCES `membership_members` (`member_id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- One row per failed redemption attempt. The typed code is not stored.
@@ -51,5 +54,5 @@ CREATE TABLE `webshop_gift_code_attempts` (
     PRIMARY KEY (`id`),
     KEY `gift_code_attempts_member_created_index` (`member_id`, `created_at`),
     KEY `gift_code_attempts_ip_created_index` (`ip_address`, `created_at`),
-    CONSTRAINT `gift_code_attempts_member_id_foreign` FOREIGN KEY (`member_id`) REFERENCES `membership_members` (`member_id`)
+    CONSTRAINT `gift_code_attempts_member_id_foreign` FOREIGN KEY (`member_id`) REFERENCES `membership_members` (`member_id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

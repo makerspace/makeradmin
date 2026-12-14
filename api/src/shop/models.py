@@ -352,10 +352,16 @@ class GiftCode(Base):
     receiver_name: Mapped[Optional[str]] = mapped_column(String(255))
     note: Mapped[Optional[str]] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
-    redeemed_by_member_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey(Member.member_id))
+    redeemed_by_member_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey(Member.member_id, ondelete="SET NULL")
+    )
     redeemed_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
-    redeemed_transaction_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey(Transaction.id))
-    cancelled_by_member_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey(Member.member_id))
+    redeemed_transaction_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey(Transaction.id, ondelete="SET NULL")
+    )
+    cancelled_by_member_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey(Member.member_id, ondelete="SET NULL")
+    )
     cancelled_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
 
     @validates("code")
@@ -380,7 +386,7 @@ class GiftCodeAttempt(Base):
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, nullable=False, autoincrement=True)
-    member_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey(Member.member_id))
+    member_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey(Member.member_id, ondelete="SET NULL"))
     ip_address: Mapped[str] = mapped_column(String(45), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
 
