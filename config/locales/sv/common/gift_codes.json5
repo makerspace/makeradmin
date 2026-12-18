@@ -1,5 +1,6 @@
 {
     refusal: {
+        required: "Ange en presentkod.",
         not_found: "Vi hittar inte den presentkoden. Kontrollera koden och försök igen.",
         redeemed: "Den här presentkoden har redan använts.",
         cancelled: "Den här presentkoden har annullerats.",

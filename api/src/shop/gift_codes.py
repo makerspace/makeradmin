@@ -181,9 +181,12 @@ def delete_old_attempts() -> None:
 def failed_attempt_guard(member_id: Optional[int], ip_address: str) -> Iterator[None]:
     """
     Counts the attempt as a failure when the block raises GiftCodeNotFound, and not otherwise. Raises
-    GiftCodeRateLimited without running the block when the member or the IP address has used up its attempts.
+    GiftCodeRateLimited without running the block when the member or the IP address has used up its attempts. Every
+    request deletes the attempts that are older than the retention, whatever its outcome.
     """
-    attempt_id = reserve_attempt(member_id, normalise_ip_address(ip_address))
+    normalised_ip_address = normalise_ip_address(ip_address)
+    delete_old_attempts()
+    attempt_id = reserve_attempt(member_id, normalised_ip_address)
     missed = False
     try:
         yield
@@ -191,9 +194,7 @@ def failed_attempt_guard(member_id: Optional[int], ip_address: str) -> Iterator[
         missed = True
         raise
     finally:
-        if missed:
-            delete_old_attempts()
-        else:
+        if not missed:
             release_attempt(attempt_id)
 
 
@@ -228,11 +229,32 @@ def find_gift_code(code: str, lock: bool = False) -> Optional[GiftCode]:
 
 
 def gift_package(product: Product) -> dict[str, Any]:
-    """What a package product gives, in the form the routes return it."""
+    """What a package product gives now, in the form the routes return it."""
     actions = (
         db_session.query(ProductAction)
         .filter(ProductAction.product_id == product.id, ProductAction.deleted_at.is_(None))
         .order_by(ProductAction.id)
+    )
+    return {
+        "product_id": product.id,
+        "name": product.name,
+        "gives": [{"action": action.action_type, "value": action.value} for action in actions],
+    }
+
+
+def redeemed_gift_package(gift_code: GiftCode) -> dict[str, Any]:
+    """
+    What the redeemed code's order gave. The actions are the ones copied onto the order, so the answer stays right if
+    an admin changes the package after the redemption.
+    """
+    assert gift_code.redeemed_transaction_id is not None
+    product = db_session.get(Product, gift_code.product_id)
+    assert product is not None
+    actions = (
+        db_session.query(TransactionAction)
+        .join(TransactionContent, TransactionAction.content_id == TransactionContent.id)
+        .filter(TransactionContent.transaction_id == gift_code.redeemed_transaction_id)
+        .order_by(TransactionAction.id)
     )
     return {
         "product_id": product.id,

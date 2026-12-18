@@ -52,7 +52,8 @@
             "expired": "Den här presentkoden har gått ut.",
             "not_found": "Vi hittar inte den presentkoden. Kontrollera koden och försök igen.",
             "rate_limited": "För många koder som inte hittades. Vänta en stund och försök igen.",
-            "redeemed": "Den här presentkoden har redan använts."
+            "redeemed": "Den här presentkoden har redan använts.",
+            "required": "Ange en presentkod."
         }
     },
     "history": {

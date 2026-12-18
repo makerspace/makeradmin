@@ -1,5 +1,6 @@
 {
     refusal: {
+        required: "Enter a gift code.",
         not_found: "We could not find that gift code. Check the code and try again.",
         redeemed: "This gift code has already been used.",
         cancelled: "This gift code has been cancelled.",

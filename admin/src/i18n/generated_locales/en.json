@@ -38,7 +38,8 @@
             "expired": "This gift code has expired.",
             "not_found": "We could not find that gift code. Check the code and try again.",
             "rate_limited": "Too many codes that were not found. Wait a while and try again.",
-            "redeemed": "This gift code has already been used."
+            "redeemed": "This gift code has already been used.",
+            "required": "Enter a gift code."
         }
     },
     "member_quizzes": {

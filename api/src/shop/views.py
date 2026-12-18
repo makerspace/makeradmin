@@ -49,6 +49,7 @@ from shop.gift_codes import (
     lookup_gift_code,
     normalise_ip_address,
     redeem_gift_code,
+    redeemed_gift_package,
 )
 from shop.models import Product, ProductImage, TransactionContent
 from shop.pay import (
@@ -286,7 +287,7 @@ def gift_code_from_body() -> str:
     body = request.get_json(silent=True)
     code = body.get("code") if isinstance(body, dict) else None
     if not isinstance(code, str) or not code.strip():
-        raise BadRequest(message="Parameter code is required.", fields="code", what=REQUIRED)
+        raise BadRequest(message=translate("gift_codes:refusal.required"), fields="code", what=REQUIRED)
     return code
 
 
@@ -341,9 +342,7 @@ def gift_code_redeem() -> Any:
         gift_code = redeem_gift_code(code, g.user_id, ip_address)
     except GiftCodeError as e:
         raise gift_code_api_error(e) from None
-    product = db_session.get(Product, gift_code.product_id)
-    assert product is not None
-    return {"package": gift_package(product), "transaction_id": gift_code.redeemed_transaction_id}
+    return {"package": redeemed_gift_package(gift_code), "transaction_id": gift_code.redeemed_transaction_id}
 
 
 @service.route("/member/<int:member_id>/ship_labaccess_orders", method=POST, permission=MEMBER_EDIT)

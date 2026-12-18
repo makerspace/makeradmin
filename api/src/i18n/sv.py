@@ -29,6 +29,7 @@ LOCALE = {
     "gift_codes:refusal.not_found": "Vi hittar inte den presentkoden. Kontrollera koden och försök igen.",
     "gift_codes:refusal.rate_limited": "För många koder som inte hittades. Vänta en stund och försök igen.",
     "gift_codes:refusal.redeemed": "Den här presentkoden har redan använts.",
+    "gift_codes:refusal.required": "Ange en presentkod.",
     "member_quizzes:error_loading": "Kunde inte ladda quiz-statistik",
     "member_quizzes:loading": "Laddar...",
     "member_quizzes:no_quizzes": "Inga quiz finns tillgängliga.",

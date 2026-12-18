@@ -29,6 +29,7 @@ LOCALE = {
     "gift_codes:refusal.not_found": "We could not find that gift code. Check the code and try again.",
     "gift_codes:refusal.rate_limited": "Too many codes that were not found. Wait a while and try again.",
     "gift_codes:refusal.redeemed": "This gift code has already been used.",
+    "gift_codes:refusal.required": "Enter a gift code.",
     "member_quizzes:error_loading": "Could not load quiz statistics",
     "member_quizzes:loading": "Loading...",
     "member_quizzes:no_quizzes": "No quizzes available.",

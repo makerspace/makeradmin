@@ -883,6 +883,54 @@ class GiftCodeAttemptLimitTest(GiftCodesTestBase):
         for attempt in self.attempts():
             self.assertGreater(attempt.created_at, utc_now() - FAILED_ATTEMPT_RETENTION)
 
+    def test_every_request_that_records_an_attempt_deletes_attempts_older_than_24_hours(self) -> None:
+        product = self.create_package()
+        _, active = self.create_code(product)
+        _, cancelled = self.create_code(product, status=GiftCode.Status.cancelled)
+        member = self.create_member_with_base_membership()
+
+        def found() -> None:
+            lookup_gift_code(active, None, IP)
+
+        def refused_lookup() -> None:
+            lookup_gift_code(cancelled, None, IP)
+
+        def refused_redeem() -> None:
+            with self.assertRaises(GiftCodeRefused):
+                redeem_gift_code(cancelled, member.member_id, IP)
+
+        def rate_limited() -> None:
+            self.add_attempts(MAX_FAILED_ATTEMPTS_PER_IP_ADDRESS, ip_address=IP)
+            with self.assertRaises(GiftCodeRateLimited):
+                lookup_gift_code(active, None, IP)
+
+        for name, request in (
+            ("a known code", found),
+            ("a refused lookup", refused_lookup),
+            ("a refused redeem", refused_redeem),
+            ("a rate limited request", rate_limited),
+        ):
+            with self.subTest(request=name):
+                db_session.query(GiftCodeAttempt).delete()
+                db_session.commit()
+                self.add_attempts(2, ip_address=OTHER_IP, age=FAILED_ATTEMPT_RETENTION + timedelta(minutes=1))
+                self.add_attempts(1, ip_address=OTHER_IP, age=FAILED_ATTEMPT_RETENTION - timedelta(minutes=1))
+
+                request()
+
+                db_session.expire_all()
+                remaining = [attempt for attempt in self.attempts() if attempt.ip_address == OTHER_IP]
+                self.assertEqual(1, len(remaining))
+                self.assertGreater(remaining[0].created_at, utc_now() - FAILED_ATTEMPT_RETENTION)
+
+    def test_a_request_that_is_not_recorded_deletes_nothing(self) -> None:
+        self.add_attempts(1, ip_address=OTHER_IP, age=FAILED_ATTEMPT_RETENTION + timedelta(minutes=1))
+
+        with self.assertRaises(ValueError):
+            lookup_gift_code("NOSUCHCODE", None, "not an address")
+
+        self.assertEqual(1, len(self.attempts()))
+
 
 class GiftCodeStockholmDateTest(GiftCodesTestBase):
     def test_valid_until_is_compared_with_the_stockholm_date_in_winter(self) -> None:
