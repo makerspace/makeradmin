@@ -1,9 +1,10 @@
+import json
 import logging
 import threading
 from datetime import timedelta
 from decimal import Decimal
 from typing import Any, Callable, Optional
-from unittest.mock import patch
+from unittest.mock import mock_open, patch
 from uuid import uuid4
 
 import shop
@@ -16,6 +17,7 @@ from membership.models import Member, Span
 from messages.models import Message
 from service.db import db_session, db_session_factory
 from service.error import ApiError, error_handler_api
+from service.traffic_logger import traffic_logger_commit, traffic_logger_init
 from shop.gift_codes import (
     MAX_FAILED_ATTEMPTS_PER_IP_ADDRESS,
     MAX_FAILED_ATTEMPTS_PER_MEMBER,
@@ -39,7 +41,9 @@ class GiftCodeRoutesBase(ApiTest):
 
     def setUp(self) -> None:
         super().setUp()
-        self.started_at = utc_now()
+        (self.first_attempt_id,) = db_session.execute(
+            text("SELECT COALESCE(MAX(id), 0) FROM webshop_gift_code_attempts")
+        ).one()
         self.category = self.db.create_category()
         self.product = self.db.create_product(
             category_id=self.category.id, show=False, product_metadata={"gift_package": f"test-{uuid4()}"}
@@ -51,6 +55,7 @@ class GiftCodeRoutesBase(ApiTest):
         self.member_ids: list[int] = []
         self.member = self.create_member()
         self.token = self.login(self.member)
+        self.api_address = self.address_the_api_sees()
 
     def tearDown(self) -> None:
         db_session.rollback()
@@ -60,17 +65,25 @@ class GiftCodeRoutesBase(ApiTest):
         for member_id in self.member_ids:
             db_session.execute(text("DELETE FROM access_tokens WHERE user_id = :id"), {"id": member_id})
             self.delete_attempts_where("member_id = :id", id=member_id)
-        # Misses without a member come from the address the test container calls the API from. The documentation
-        # range is what the tests that run in the test process use.
+        # Misses without a member that the api got from this test container. Attempts from other addresses belong to
+        # tests that remove them themselves, and the ones made before this test started are not its own.
         self.delete_attempts_where(
-            "member_id IS NULL AND created_at >= :since AND ip_address NOT LIKE '2001:db8:%'",
-            since=self.started_at - timedelta(seconds=5),
+            "member_id IS NULL AND ip_address = :ip AND id > :first", ip=self.api_address, first=self.first_attempt_id
         )
         for product_id in product_ids:
             self.db.delete_product(product_id)
         self.db.delete_category(self.category.id)
         db_session.commit()
         super().tearDown()
+
+    def address_the_api_sees(self) -> str:
+        """The address the api has for this test container: it stores the address of every authenticated request."""
+        self.get("/webshop/member/current/pending_actions", token=self.token).expect(200)
+        db_session.rollback()
+        (ip_address,) = db_session.execute(
+            text("SELECT ip FROM access_tokens WHERE access_token = :token"), {"token": self.token}
+        ).one()
+        return normalise_ip_address(ip_address)
 
     def attempt_ids(self, where: str, **params: Any) -> list[int]:
         return [
@@ -322,7 +335,9 @@ class GiftCodeRoutesLookupTest(GiftCodeRoutesBase):
             {"kode": "A"},
         ):
             with self.subTest(body=body):
-                self.post(LOOKUP, body, token=self.token).expect(400, what="required", fields="code")
+                self.post(LOOKUP, body, token=self.token).expect(
+                    400, what="required", fields="code", message=translate("gift_codes:refusal.required")
+                )
         self.post(LOOKUP, None, token=self.token).expect(400, what="required")
         self.request("post", LOOKUP, data="not json", token=self.token).expect(400, what="required")
 
@@ -780,6 +795,76 @@ class GiftCodeRoutesInProcessTest(GiftCodeRoutesBase):
             .count(),
         )
 
+    def test_redeem_answers_with_what_the_order_gave_when_the_package_changes_afterwards(self) -> None:
+        code = self.create_code()
+        redeem = shop.views.redeem_gift_code
+
+        def redeem_and_then_change_the_package(*args: Any) -> Any:
+            redeemed = redeem(*args)
+            with db_session_factory() as admin_session:
+                admin_session.execute(
+                    update(ProductAction).where(ProductAction.product_id == self.product.id).values(value=30)
+                )
+                admin_session.add(
+                    ProductAction(product_id=self.product.id, action_type=ProductAction.ADD_MEMBERSHIP_DAYS, value=365)
+                )
+                admin_session.commit()
+            return redeemed
+
+        with patch("shop.views.redeem_gift_code", redeem_and_then_change_the_package):
+            response = self.call(REDEEM, code, token=self.token)
+
+        self.assertEqual(200, response.status_code)
+        self.assertEqual(
+            {
+                "product_id": self.product.id,
+                "name": self.product.name,
+                "gives": [{"action": "add_labaccess_days", "value": 60}],
+            },
+            response.get_json()["data"]["package"],
+        )
+
+    def add_old_attempt(self, age: timedelta) -> int:
+        ip_address = f"2001:db8:{uuid4().hex[:4]}:{uuid4().hex[:4]}::1"
+        attempt = GiftCodeAttempt(member_id=None, ip_address=ip_address, created_at=utc_now() - age)
+        db_session.add(attempt)
+        db_session.flush()
+        attempt_id = attempt.id
+        db_session.commit()
+        self.addCleanup(self.delete_attempts_where, "ip_address = :ip", ip=ip_address)
+        return attempt_id
+
+    def test_every_request_that_records_an_attempt_deletes_attempts_older_than_24_hours(self) -> None:
+        known = self.create_code()
+        cancelled = self.create_code(status=GiftCode.Status.cancelled)
+        requests: dict[str, Callable[[], Any]] = {
+            "a lookup of a known code": lambda: self.call(LOOKUP, known),
+            "a lookup of a cancelled code": lambda: self.call(LOOKUP, cancelled),
+            "a redeem of a cancelled code": lambda: self.call(REDEEM, cancelled, token=self.token),
+            "a lookup of an unknown code": lambda: self.miss(),
+        }
+        for name, request in requests.items():
+            with self.subTest(request=name):
+                old = self.add_old_attempt(timedelta(hours=24, minutes=1))
+                recent = self.add_old_attempt(timedelta(hours=23, minutes=59))
+
+                request()
+
+                self.assertEqual([recent], self.attempt_ids("id IN (:old, :recent)", old=old, recent=recent))
+
+    def test_a_rate_limited_request_deletes_attempts_older_than_24_hours(self) -> None:
+        ip_address = normalise_ip_address(self.ip_address)
+        db_session.add_all(
+            GiftCodeAttempt(member_id=None, ip_address=ip_address, created_at=utc_now())
+            for _ in range(MAX_FAILED_ATTEMPTS_PER_IP_ADDRESS)
+        )
+        db_session.commit()
+        old = self.add_old_attempt(timedelta(hours=24, minutes=1))
+
+        self.assertEqual(429, self.miss().status_code)
+
+        self.assertEqual([], self.attempt_ids("id = :old", old=old))
+
     def capture_logs(self) -> "LogCapture":
         return LogCapture()
 
@@ -825,6 +910,164 @@ class GiftCodeRoutesInProcessTest(GiftCodeRoutesBase):
         for line in logs.lines:
             self.assertNotIn(code, line)
         self.assertEqual(GiftCode.Status.active, self.status_of(code))
+
+
+class GiftCodeRoutesForwardedAddressTest(GiftCodeRoutesBase):
+    """
+    The api sits behind one reverse proxy, which appends the address it got the request from to X-Forwarded-For. These
+    send the header themselves, as the proxy would, to an api that is reached directly.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.client_address = f"2001:db8:{uuid4().hex[:4]}:{uuid4().hex[:4]}::1"
+        self.spoofed_address = f"2001:db8:{uuid4().hex[:4]}:{uuid4().hex[:4]}::1"
+        self.addCleanup(
+            self.delete_attempts_where,
+            "ip_address IN (:client, :spoofed)",
+            client=normalise_ip_address(self.client_address),
+            spoofed=normalise_ip_address(self.spoofed_address),
+        )
+
+    def miss(self, forwarded_for: Optional[str]) -> Any:
+        headers = {} if forwarded_for is None else {"X-Forwarded-For": forwarded_for}
+        return self.post(LOOKUP, {"code": f"NOSUCH{uuid4().hex[:16].upper()}"}, headers=headers)
+
+    def recorded_addresses(self) -> list[str]:
+        db_session.rollback()
+        return [
+            ip_address
+            for (ip_address,) in db_session.execute(
+                text("SELECT ip_address FROM webshop_gift_code_attempts WHERE ip_address IN (:client, :spoofed)"),
+                {
+                    "client": normalise_ip_address(self.client_address),
+                    "spoofed": normalise_ip_address(self.spoofed_address),
+                },
+            )
+        ]
+
+    def test_the_address_the_proxy_appended_is_the_address_of_the_attempt(self) -> None:
+        self.miss(f"{self.spoofed_address}, {self.client_address}").expect(404, what="not_found")
+
+        self.assertEqual([normalise_ip_address(self.client_address)], self.recorded_addresses())
+
+    def test_earlier_addresses_in_the_header_are_ignored(self) -> None:
+        for forwarded_for in (
+            self.client_address,
+            f"{self.spoofed_address},{self.client_address}",
+            f"{self.spoofed_address}, {self.spoofed_address}, {self.client_address}",
+            f"nonsense, {self.client_address}",
+        ):
+            with self.subTest(forwarded_for=forwarded_for.replace(self.client_address, "CLIENT")):
+                self.miss(forwarded_for).expect(404, what="not_found")
+
+        self.assertEqual([normalise_ip_address(self.client_address)] * 4, self.recorded_addresses())
+
+    def test_a_request_without_the_header_keeps_the_address_of_the_caller(self) -> None:
+        self.post(LOOKUP, {"code": f"NOSUCH{uuid4().hex[:16].upper()}"}, token=self.token).expect(404)
+
+        self.assertEqual(
+            [self.api_address],
+            [
+                ip_address
+                for (ip_address,) in db_session.execute(
+                    text("SELECT ip_address FROM webshop_gift_code_attempts WHERE member_id = :id"),
+                    {"id": self.member.member_id},
+                )
+            ],
+        )
+
+    def test_changing_the_first_address_does_not_get_around_the_limit(self) -> None:
+        code = self.create_code()
+        for _ in range(MAX_FAILED_ATTEMPTS_PER_IP_ADDRESS):
+            spoofed = f"2001:db8:{uuid4().hex[:4]}:{uuid4().hex[:4]}::1"
+            self.miss(f"{spoofed}, {self.client_address}").expect(404, what="not_found")
+
+        self.miss(f"{self.spoofed_address}, {self.client_address}").expect(429, what="rate_limited")
+        self.post(
+            LOOKUP, {"code": code}, headers={"X-Forwarded-For": f"{self.spoofed_address}, {self.client_address}"}
+        ).expect(429, what="rate_limited")
+        # Another client is not limited, and neither is a request that did not come through the proxy.
+        self.miss(f"{self.client_address}, {self.spoofed_address}").expect(404, what="not_found")
+        self.lookup(code).expect(200)
+
+
+class GiftCodeRoutesTrafficLogTest(GiftCodeRoutesBase):
+    """
+    The traffic logger, switched on, in the test process. It is not switched on in the api, so these use the routes
+    with the api's before and after request hooks in an app of their own, and catch what would be written to a file.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls.app = Flask("gift-code-traffic-log-test")
+        cls.app.register_blueprint(shop.service, url_prefix="/webshop")
+        cls.app.register_error_handler(ApiError, error_handler_api)
+        cls.app.before_request(traffic_logger_init)
+
+        def commit_traffic(response: Any) -> Any:
+            traffic_logger_commit(response)
+            return response
+
+        cls.app.after_request(commit_traffic)
+
+    def logged(self, method: str, path: str, **kwargs: Any) -> tuple[Any, str]:
+        """The response, and everything the traffic logger wrote for the request."""
+        files = mock_open()
+        with (
+            patch("service.traffic_logger.LOGGING_ENABLED", True),
+            patch("service.traffic_logger.open", files, create=True),
+            self.app.test_client() as client,
+        ):
+            response = client.open(path, method=method, environ_base={"REMOTE_ADDR": "198.51.100.9"}, **kwargs)
+        db_session.rollback()
+        self.assertEqual(1, files.call_count)
+        written = "".join(call.args[0] for call in files().write.call_args_list)
+        return response, written
+
+    def test_the_body_and_query_of_the_gift_code_routes_are_not_logged(self) -> None:
+        code = self.create_code()
+        for path, expected_status in (
+            (LOOKUP, 200),
+            (REDEEM, 200),
+            (f"{LOOKUP}?code={code}", 400),
+            (f"{REDEEM}?code={code}", 400),
+        ):
+            with self.subTest(path=path.replace(code, "CODE")):
+                body = {"code": self.typed(code)} if "?" not in path else {}
+                response, written = self.logged(
+                    "POST", path, json=body, headers={"Authorization": f"Bearer {self.token}"}
+                )
+
+                self.assertEqual(expected_status, response.status_code)
+                entry = json.loads(written)
+                self.assertEqual(path.split("?")[0], entry["request"]["url"])
+                self.assertEqual("<not logged>", entry["request"]["data"])
+                self.assertEqual("<not logged>", entry["request"]["query"])
+                for text_in_code in (code, code.lower(), code[4:]):
+                    self.assertNotIn(text_in_code, written)
+
+    def test_the_body_is_not_logged_for_a_path_the_router_redirects(self) -> None:
+        code = self.create_code()
+        for path in (
+            "/webshop//gift_code/lookup",
+            "/webshop/gift_code/lookup/",
+            "/webshop/member/current//gift_code/redeem/",
+        ):
+            with self.subTest(path=path):
+                _, written = self.logged("POST", path, json={"code": code})
+
+                self.assertEqual("<not logged>", json.loads(written)["request"]["data"])
+                self.assertNotIn(code, written)
+
+    def test_other_requests_are_still_logged(self) -> None:
+        marker = uuid4().hex
+
+        _, written = self.logged("POST", "/webshop/not_a_gift_code_route", json={"note": marker})
+
+        self.assertIn(marker, written)
+        self.assertIn("/webshop/not_a_gift_code_route", json.loads(written)["request"]["url"])
 
 
 class LogCapture(logging.Handler):
