@@ -1,6 +1,8 @@
+from datetime import datetime, timezone
 from logging import getLogger
-from random import randint
-from typing import Optional
+from random import randint, uniform
+from time import sleep
+from typing import Callable, Optional, TypeVar
 
 from core.models import AccessToken, PasswordResetToken
 from core.service_users import TEST_SERVICE_USER_ID
@@ -19,11 +21,39 @@ from shop.models import (
     TransactionCostCenter,
 )
 from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
 
 from test_aid.obj import ObjFactory
 from test_aid.test_util import random_str
 
 logger = getLogger("makeradmin")
+
+MYSQL_DEADLOCK_ERROR = 1213
+
+T = TypeVar("T")
+
+
+def is_deadlock(error: OperationalError) -> bool:
+    """True if the database picked this transaction as the victim of a deadlock (MySQL error 1213)."""
+    args = getattr(error.orig, "args", ())
+    return len(args) > 0 and args[0] == MYSQL_DEADLOCK_ERROR
+
+
+def retry_on_deadlock(operation: Callable[[], T], attempts: int = 5) -> T:
+    """Run operation, and run it again after a rollback if MySQL aborted it because of a deadlock. Tests running in
+    parallel can deadlock on the unique display_order indexes of the shop tables, and MySQL's advice for error 1213 is
+    to retry the transaction. Other errors are raised at once. operation must commit what it changes, and be safe to
+    run again from the start since the rollback discards everything it did."""
+    for attempt in range(1, attempts + 1):
+        try:
+            return operation()
+        except OperationalError as e:
+            db_session.rollback()
+            if not is_deadlock(e) or attempt == attempts:
+                raise
+            logger.warning(f"deadlock in test setup, retrying (attempt {attempt} of {attempts})")
+            sleep(uniform(0.05, 0.25) * attempt)
+    raise AssertionError("attempts must be at least 1")
 
 
 class DbFactory:
@@ -180,11 +210,16 @@ class DbFactory:
         return self.category
 
     def delete_category(self, id: Optional[int] = None) -> None:
-        assert self.category is not None
-        category_id = id or self.category.id
+        """Mark the category as deleted, the way the api does. Rows are kept because transactions refer to products."""
+        category_id = id
+        if category_id is None:
+            assert self.category is not None
+            category_id = self.category.id
         assert category_id is not None
-        db_session.query(ProductCategory).filter(ProductCategory.id == category_id).delete()
-        db_session.flush()
+        db_session.query(ProductCategory).filter(ProductCategory.id == category_id).update(
+            {ProductCategory.deleted_at: datetime.now(timezone.utc).replace(tzinfo=None)}
+        )
+        db_session.commit()
 
     def create_product(self, **kwargs) -> Product:
         assert self.obj is not None
@@ -199,14 +234,16 @@ class DbFactory:
         return self.product
 
     def delete_product(self, id: Optional[int] = None) -> None:
+        """Mark the product as deleted, the way the api does. Rows are kept because transactions refer to products."""
         product_id = id
         if product_id is None:
             assert self.product is not None
             product_id = self.product.id
         assert product_id is not None
-        db_session.query(ProductAction).filter(ProductAction.product_id == product_id).delete()
-        db_session.query(Product).filter(Product.id == product_id).delete()
-        db_session.flush()
+        db_session.query(Product).filter(Product.id == product_id).update(
+            {Product.deleted_at: datetime.now(timezone.utc).replace(tzinfo=None)}
+        )
+        db_session.commit()
 
     def create_product_action(self, **kwargs) -> ProductAction:
         assert self.obj is not None

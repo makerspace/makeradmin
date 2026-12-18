@@ -10,7 +10,7 @@ from service.internal_service import InternalService
 from shop.stripe_setup import are_stripe_keys_live, are_stripe_keys_set, setup_stripe
 from sqlalchemy import Numeric, create_engine
 
-from test_aid.db import DbFactory
+from test_aid.db import DbFactory, retry_on_deadlock
 from test_aid.obj import DEFAULT_PASSWORD, ObjFactory
 from test_aid.test_util import classinstancemethod
 
@@ -115,31 +115,38 @@ class ShopTestMixin:
     @classmethod
     def setUpClass(self):
         super().setUpClass()
-        self.factory = self.api if hasattr(self, "api") else self.db
-        self.category = self.factory.create_category()
+        # The category and products are always created directly in the database, also in system tests. Going through
+        # the api takes a lock on the display_order index that can deadlock with other test processes.
+        self.category = retry_on_deadlock(self.db.create_category)
+        self.category_id = int(self.category.id)
 
         for i, product_kwargs in enumerate(self.products):
             product_kwargs = copy(product_kwargs)
             action_kwargs = product_kwargs.pop("action", None)
-            product = self.factory.create_product(**product_kwargs)
-            product_id = int(product.id if hasattr(product, "id") else product["id"])
-            product_price = float(product.price if hasattr(product, "price") else product["price"])
-            if action_kwargs:
-                self.factory.create_product_action(product_id=product_id, **action_kwargs)
+
+            def create_product():
+                product = self.db.create_product(**product_kwargs)
+                if action_kwargs:
+                    self.db.create_product_action(product_id=product.id, **action_kwargs)
+                db_session.commit()
+                return product
+
+            product = retry_on_deadlock(create_product)
             setattr(self, f"p{i}", product)
-            setattr(self, f"p{i}_id", product_id)
-            setattr(self, f"p{i}_price", product_price)
+            setattr(self, f"p{i}_id", int(product.id))
+            setattr(self, f"p{i}_price", float(product.price))
 
     @classmethod
     def tearDownClass(self):
         for i in range(len(self.products)):
-            self.factory.delete_product(getattr(self, f"p{i}_id"))
-        self.factory.delete_category()
+            product_id = getattr(self, f"p{i}_id")
+            retry_on_deadlock(lambda: self.db.delete_product(product_id))
+        retry_on_deadlock(lambda: self.db.delete_category(self.category_id))
         super().tearDownClass()
 
     def setUp(self):
         super().setUp()
-        self.member = self.factory.create_member(password=hash_password(DEFAULT_PASSWORD))
-        self.member_id = self.member.member_id if hasattr(self.member, "member_id") else self.member["member_id"]
+        self.member = self.db.create_member(password=hash_password(DEFAULT_PASSWORD))
+        self.member_id = self.member.member_id
 
         self.test_start_timestamp = str(int(time.time()))
