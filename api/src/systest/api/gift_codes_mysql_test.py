@@ -28,8 +28,10 @@ from shop.gift_codes import (
 )
 from shop.models import GiftCode, GiftCodeAttempt, ProductAction, Transaction
 from sqlalchemy import text
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import DBAPIError
 from test_aid.systest_base import SystestBase
+
+LOCK_WAIT_TIMEOUT = 1205  # MySQL error for giving up on waiting for a row lock.
 
 
 class GiftCodesMysqlTest(SystestBase):
@@ -346,25 +348,28 @@ class GiftCodesMysqlTest(SystestBase):
         self.assertEqual([60, 60], [(span.enddate - span.startdate).days for span in spans])
         self.assertEqual(spans[0].enddate, spans[1].startdate)
 
-    def redeem_while_admin_edits_the_package(self, code: str, member_id: int, edit_sql: str, edit_args: dict) -> bool:
+    def redeem_while_admin_edits_the_package(
+        self, code: str, member_id: int, edit_sql: str, edit_args: dict
+    ) -> Optional[int]:
         """
         Redeem the code with REPEATABLE READ, as production does. After the check and before the order is made, an
-        admin edits the package's actions in another session, which gives up after a second. Returns whether the
-        edit had to give up, that is, whether the redemption held the package until it was done. The connection of
-        the edit keeps its short lock wait, and goes away when the test ends and the engine is disposed.
+        admin edits the package's actions in another session, which gives up after a second. Returns the MySQL error
+        number that the edit failed with, or None when the edit went through. The edit fails with the lock wait
+        timeout when the redemption held the package until it was done. The connection of the edit keeps its short
+        lock wait, and goes away when the test ends and the engine is disposed.
         """
         self.use_repeatable_read()
         add_transaction_to_db = shop.gift_codes.add_transaction_to_db
         ip_address = self.ip_address
-        edit_gave_up = threading.Event()
+        edit_errors: list[int] = []
 
         def edit_package() -> None:
             try:
                 db_session.execute(text("SET SESSION innodb_lock_wait_timeout = 1"))
                 db_session.execute(text(edit_sql), edit_args)
                 db_session.commit()
-            except OperationalError:
-                edit_gave_up.set()
+            except DBAPIError as e:
+                edit_errors.append(e.orig.args[0])
             finally:
                 db_session.remove()
 
@@ -377,7 +382,7 @@ class GiftCodesMysqlTest(SystestBase):
         with patch("shop.gift_codes.add_transaction_to_db", edit_then_add):
             (result,) = self.run_in_threads([lambda: redeem_gift_code(code, member_id, ip_address)])
         self.assertIsInstance(result, (GiftCode, GiftCodeRefused), msg=type(result).__name__)
-        return edit_gave_up.is_set()
+        return edit_errors[0] if edit_errors else None
 
     def test_an_admin_cannot_remove_a_package_action_between_the_check_and_the_order(self) -> None:
         self.db.create_product_action(
@@ -397,14 +402,14 @@ class GiftCodesMysqlTest(SystestBase):
 
         # The package is eligible without a base membership because of its membership days. An admin removes them
         # after the check. Either the edit waits for the redemption, or the order sees the edit.
-        edit_gave_up = self.redeem_while_admin_edits_the_package(
+        edit_error = self.redeem_while_admin_edits_the_package(
             code,
             member_id,
             "UPDATE webshop_product_actions SET deleted_at = NOW() WHERE product_id = :product_id AND action_type = :action_type",
             {"product_id": product_id, "action_type": ProductAction.ADD_MEMBERSHIP_DAYS},
         )
 
-        self.assertTrue(edit_gave_up)
+        self.assertEqual(LOCK_WAIT_TIMEOUT, edit_error)
         db_session.rollback()
         span_types = {span.type for span in db_session.query(Span).filter(Span.member_id == member_id).all()}
         # Lab access on its own, for a member without a base membership, is what the check is there to prevent.
@@ -431,14 +436,14 @@ class GiftCodesMysqlTest(SystestBase):
 
         # A package without lab access does not need a base membership. An admin adds lab access after the check, which
         # would give this member lab access on its own. The gap that the check read has to stop the insert.
-        edit_gave_up = self.redeem_while_admin_edits_the_package(
+        edit_error = self.redeem_while_admin_edits_the_package(
             code,
             member_id,
             "INSERT INTO webshop_product_actions (product_id, action_type, value) VALUES (:product_id, :action_type, 60)",
             {"product_id": package_id, "action_type": ProductAction.ADD_LABACCESS_DAYS},
         )
 
-        self.assertTrue(edit_gave_up)
+        self.assertEqual(LOCK_WAIT_TIMEOUT, edit_error)
         db_session.rollback()
         span_types = {span.type for span in db_session.query(Span).filter(Span.member_id == member_id).all()}
         self.assertNotEqual({Span.LABACCESS}, span_types)
