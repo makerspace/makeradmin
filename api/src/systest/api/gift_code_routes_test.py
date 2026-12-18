@@ -24,7 +24,7 @@ from shop.gift_codes import (
     utc_now,
 )
 from shop.models import GiftCode, GiftCodeAttempt, ProductAction, Transaction, TransactionAction, TransactionContent
-from sqlalchemy import text
+from sqlalchemy import delete, text, update
 from test_aid.systest_base import ApiTest
 
 LOOKUP = "/webshop/gift_code/lookup"
@@ -59,21 +59,36 @@ class GiftCodeRoutesBase(ApiTest):
             db_session.execute(text("DELETE FROM webshop_gift_codes WHERE product_id = :id"), {"id": product_id})
         for member_id in self.member_ids:
             db_session.execute(text("DELETE FROM access_tokens WHERE user_id = :id"), {"id": member_id})
-            db_session.execute(text("DELETE FROM webshop_gift_code_attempts WHERE member_id = :id"), {"id": member_id})
+            self.delete_attempts_where("member_id = :id", id=member_id)
         # Misses without a member come from the address the test container calls the API from. The documentation
         # range is what the tests that run in the test process use.
-        db_session.execute(
-            text(
-                "DELETE FROM webshop_gift_code_attempts WHERE member_id IS NULL AND created_at >= :since"
-                " AND ip_address NOT LIKE '2001:db8:%'"
-            ),
-            {"since": self.started_at - timedelta(seconds=5)},
+        self.delete_attempts_where(
+            "member_id IS NULL AND created_at >= :since AND ip_address NOT LIKE '2001:db8:%'",
+            since=self.started_at - timedelta(seconds=5),
         )
         for product_id in product_ids:
             self.db.delete_product(product_id)
         self.db.delete_category(self.category.id)
         db_session.commit()
         super().tearDown()
+
+    def attempt_ids(self, where: str, **params: Any) -> list[int]:
+        return [
+            attempt_id
+            for (attempt_id,) in db_session.execute(
+                text(f"SELECT id FROM webshop_gift_code_attempts WHERE {where}"), params
+            )
+        ]
+
+    def delete_attempts_where(self, where: str, **params: Any) -> None:
+        """
+        Delete attempts by their ids. A delete by range locks the whole range, and it can deadlock with the api, which
+        records and deletes attempts for the tests that run at the same time.
+        """
+        ids = self.attempt_ids(where, **params)
+        if ids:
+            db_session.execute(delete(GiftCodeAttempt).where(GiftCodeAttempt.id.in_(ids)))
+        db_session.commit()
 
     def create_member(self, base_membership: bool = True, **kwargs: Any) -> Member:
         kwargs.setdefault("labaccess_agreement_at", utc_now())
@@ -653,8 +668,9 @@ class GiftCodeAttemptLimitTest(GiftCodeRoutesBase):
         other = self.create_member()
         self.redeem(code, self.login(other)).expect(200)
         db_session.execute(
-            text("UPDATE webshop_gift_code_attempts SET created_at = :old WHERE member_id = :id"),
-            {"old": utc_now() - timedelta(hours=1, minutes=1), "id": self.member.member_id},
+            update(GiftCodeAttempt)
+            .where(GiftCodeAttempt.id.in_(self.attempt_ids("member_id = :id", id=self.member.member_id)))
+            .values(created_at=utc_now() - timedelta(hours=1, minutes=1))
         )
         db_session.commit()
         self.lookup(f"NOSUCH{uuid4().hex[:16].upper()}", self.token).expect(404, what="not_found")
@@ -689,11 +705,7 @@ class GiftCodeRouteInProcessTest(GiftCodeRoutesBase):
 
     def delete_attempts(self) -> None:
         db_session.rollback()
-        db_session.execute(
-            text("DELETE FROM webshop_gift_code_attempts WHERE ip_address = :ip"),
-            {"ip": normalise_ip_address(self.ip_address)},
-        )
-        db_session.commit()
+        self.delete_attempts_where("ip_address = :ip", ip=normalise_ip_address(self.ip_address))
 
     def call(self, path: str, code: str, ip_address: Optional[str] = None, token: Optional[str] = None) -> Any:
         headers = {"Authorization": f"Bearer {token}"} if token else {}
