@@ -8,12 +8,9 @@ parser.add_argument("--interactive", "-i", dest="interactive", action="store_tru
 
 args = parser.parse_args()
 
-if not args.force and os.path.isfile(".env"):
-    print(".env file already exists, touching")
-    os.utime(".env", None)
-    exit(0)
+update_existing = not args.force and os.path.isfile(".env")
 
-if args.interactive:
+if args.interactive and not update_existing:
     while True:
         zone_str = input("Enter the makerspace timezone [Europe/Stockholm]: ") or "Europe/Stockholm"
         if zone_str:
@@ -62,7 +59,21 @@ config = {
     "MAKERSPACE_LOCAL_TIMEZONE": makerspace_local_timezone,
 }
 
-whitelist = ["COMPOSE_PROJECT_NAME"]
+# Keys that are valid in a .env file but are not added to it by default.
+whitelist = [
+    "COMPOSE_PROJECT_NAME",
+    "OIDC_CLIENTS",
+    "PYTEST_ADDOPTS",
+    "SELENIUM_BASE_TIMEOUT",
+    "SLACK_BOT_TOKEN",
+    "SLACK_FIRE_ALERT_CHANNEL_ID",
+    "SLACK_TASK_LOG_CHANNEL_ID",
+    "TEST_PARALELLISM",
+    "TRELLO_BOARD_URL_TASKS",
+    "TRELLO_KEY",
+    "TRELLO_TOKEN",
+    "WAIT_FOR_DEBUGGER",
+]
 
 YELLOW = "\u001b[33m"
 GREEN = "\u001b[32m"
@@ -70,13 +81,13 @@ RED = "\u001b[31m"
 BLUE = "\u001b[34m"
 RESET = "\u001b[0m"
 
-if not args.force and os.path.isfile(".env"):
-    print(".env file already exists, touching")
+if update_existing:
+    print(".env file already exists, adding any missing keys")
 
     with open(".env", "r") as f:
         data = f.read()
 
-    items = [tuple(l.split("=")) if "=" in l else ("", l.strip()) for l in data.strip().splitlines()]
+    items = [tuple(l.split("=", 1)) if "=" in l else ("", l.strip()) for l in data.strip().splitlines()]
     for key, value in items:
         # If the key=value pair is not:
         # - a known key
