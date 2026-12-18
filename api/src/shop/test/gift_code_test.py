@@ -5,7 +5,7 @@ from typing import Any
 import membership.models
 import shop.models
 from service.db import db_session
-from shop.models import GiftCode, GiftCodeAttempt, normalise_gift_code
+from shop.models import GiftCode, GiftCodeAttempt, normalise_gift_code, stored_gift_code
 from sqlalchemy.exc import IntegrityError
 from test_aid.test_base import FlaskTestBase
 
@@ -189,6 +189,29 @@ class GiftCodeTest(FlaskTestBase):
         }.items():
             with self.subTest(typed=typed):
                 self.assertEqual(expected, GiftCode(code=typed).code)
+
+    def test_code_longer_than_the_column_is_refused_with_a_fixed_message(self) -> None:
+        longest = "A" * 16 + "7" * 16
+        too_long = longest + "B"
+        # Separators do not count towards the length, and the check is on what is stored.
+        padded = " - ".join(too_long[i : i + 4] for i in range(0, len(too_long), 4))
+
+        self.assertEqual(longest, GiftCode(code=longest).code)
+        for typed in (too_long, too_long.lower(), padded, "A" * 500):
+            with self.subTest(length=len(typed)):
+                with self.assertRaises(ValueError) as raised:
+                    GiftCode(code=typed)
+                self.assertEqual("gift code is longer than 32 characters", str(raised.exception))
+
+        gift_code = self.add_code("GIFT-KEEP-0002")
+        with self.assertRaises(ValueError):
+            gift_code.code = too_long
+        self.assertEqual("GIFTKEEP0002", gift_code.code)
+
+    def test_a_code_that_is_too_long_has_no_stored_form(self) -> None:
+        self.assertEqual("A" * 32, stored_gift_code("a" * 32))
+        self.assertIsNone(stored_gift_code("a" * 33))
+        self.assertIsNone(stored_gift_code("Å" * 33))
 
     def test_code_without_characters_is_refused(self) -> None:
         for typed in ("", " ", "- -"):

@@ -20,8 +20,9 @@ DATA_TRUNCATED = 1265  # MySQL error for a value that is not in an enum.
 
 class GiftCodeConstraintTest(SystestBase):
     """
-    The database refuses a gift code that is not in the form `normalise_gift_code` returns. These tests write
-    around the model's validator, with Core statements, because that is how a code gets in without being normalised.
+    The database refuses a gift code that is not in the form `stored_gift_code` returns: upper case ASCII letters and
+    digits, at most 32. These tests write around the model's validator, with Core statements, because that is how a
+    code gets in without being normalised.
     """
 
     def setUp(self) -> None:
@@ -94,18 +95,60 @@ class GiftCodeConstraintTest(SystestBase):
 
         self.assertEqual([longest], self.stored_codes())
 
-    def test_non_ascii_upper_case_code_is_accepted(self) -> None:
-        code = f"{self.code_prefix}ÅÄÖ"
-        self.insert_code(code)
+    def test_only_one_check_constraint_is_left_on_the_code(self) -> None:
+        names = [
+            name
+            for (name,) in db_session.execute(
+                text(
+                    "SELECT constraint_name FROM information_schema.table_constraints"
+                    " WHERE table_schema = DATABASE() AND table_name = 'webshop_gift_codes'"
+                    " AND constraint_type = 'CHECK'"
+                )
+            )
+        ]
 
-        self.assertEqual([code], self.stored_codes())
+        self.assertEqual(["gift_codes_code_normalised"], names)
 
-    def test_longest_code_of_two_byte_characters_is_accepted(self) -> None:
-        # The column is 32 characters, not 32 bytes.
-        code = "Å" * 32
-        self.insert_code(code)
+    def test_non_ascii_code_is_refused(self) -> None:
+        # Upper case and lower case letters, and look-alikes of ASCII letters, none of which a typed code can match.
+        for name, char in {
+            "upper case a ring": "Å",
+            "upper case a umlaut": "Ä",
+            "upper case o umlaut": "Ö",
+            "upper case e acute": "É",
+            "lower case a ring": "å",
+            "lower case e acute": "é",
+            "long s": "\u017f",
+            "dotless i": "\u0131",
+            "full width letter": "\uff21",
+            "arabic-indic digit": "\u0663",
+            "greek capital alpha": "\u0391",
+            "emoji": "\U0001f381",
+        }.items():
+            with self.subTest(name):
+                self.assert_refused(f"{self.code_prefix}{char}12")
 
-        self.assertEqual([code], self.stored_codes())
+        self.assertEqual([], self.stored_codes())
+
+    def test_two_byte_characters_are_refused_also_when_they_fit_the_column(self) -> None:
+        self.assert_refused("Å" * 32)
+        self.assert_refused("Å" * 33, DATA_TOO_LONG)
+
+        self.assertEqual([], self.stored_codes())
+
+    def test_ascii_punctuation_is_refused(self) -> None:
+        for char in "_.,:/+=!@#$%^&*()[]{}<>?'\"`~|\\":
+            with self.subTest(char=char):
+                self.assert_refused(f"{self.code_prefix}{char}12")
+
+        self.assertEqual([], self.stored_codes())
+
+    def test_trailing_line_break_is_refused(self) -> None:
+        for name, end in {"line feed": "\n", "carriage return": "\r", "crlf": "\r\n"}.items():
+            with self.subTest(name):
+                self.assert_refused(f"{self.code_prefix}AB12{end}")
+
+        self.assertEqual([], self.stored_codes())
 
     def test_non_ascii_lower_case_code_is_refused(self) -> None:
         for code in (f"{self.code_prefix}åäö", f"{self.code_prefix}ÅäÖ", f"{self.code_prefix}é1"):
@@ -160,11 +203,12 @@ class GiftCodeConstraintTest(SystestBase):
 
         self.assert_refused(f"{self.code_prefix}AB12CD34", DUPLICATE_ENTRY)
 
-    def test_code_that_differs_only_in_accents_is_a_duplicate(self) -> None:
-        # The unique key uses an accent insensitive collation, so `Å` and `A` are the same letter there.
+    def test_code_that_differs_only_in_accents_is_refused(self) -> None:
+        # The unique key uses an accent insensitive collation, so `Å` and `A` are the same letter there. The check
+        # refuses the accented code before the key is looked at.
         self.insert_code(f"{self.code_prefix}AB12CD34")
 
-        self.assert_refused(f"{self.code_prefix}ÅB12CD34", DUPLICATE_ENTRY)
+        self.assert_refused(f"{self.code_prefix}ÅB12CD34")
 
         self.assertEqual([f"{self.code_prefix}AB12CD34"], self.stored_codes())
 
