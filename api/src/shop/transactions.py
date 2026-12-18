@@ -329,11 +329,13 @@ def ship_orders(
     transaction_filter: Optional[Transaction] = None,
     member_id: Optional[int] = None,
     current_time: Optional[datetime] = None,
+    skip_ensure_accessy: bool = False,
 ) -> None:
     """
     Completes all orders for purchasing lab access and updates existing keys with new dates.
     If a user does not meet requirements for order (for example labaccess needs phone, signed agreement etc), then the order will remain as not completed.
     If transaction is set this is done only for that transaction.
+    With skip_ensure_accessy the caller updates Accessy itself, for example after committing.
     """
     if current_time is None:
         current_time = datetime.now(timezone.utc)
@@ -341,7 +343,9 @@ def ship_orders(
     for action, content, transaction in pending_actions_query(member_id=member_id, transaction=transaction_filter):
         if ship_add_labaccess and action.action_type == ProductAction.ADD_LABACCESS_DAYS:
             try:
-                ship_add_labaccess_action(action, transaction, current_time=current_time)
+                ship_add_labaccess_action(
+                    action, transaction, current_time=current_time, skip_ensure_accessy=skip_ensure_accessy
+                )
             except AccessyError as e:
                 logger.warning(
                     f"failed to ensure accessy labacess, skipping, member (id {transaction.member_id}, number {transaction.member.member_number}) can self service add later: {e}"
@@ -363,7 +367,7 @@ def ship_labaccess_orders(
             )
 
 
-def complete_paid_transaction(transaction: Transaction) -> None:
+def complete_paid_transaction(transaction: Transaction, skip_ensure_accessy: bool = False) -> None:
     """Complete a transaction whose payment is confirmed and ship its orders, without committing."""
     complete_transaction(transaction)
 
@@ -372,7 +376,11 @@ def complete_paid_transaction(transaction: Transaction) -> None:
         # Members are activated when they make their first purchase
         activate_member(transaction.member)
 
-    ship_orders(ship_add_labaccess=LABACCESS_SHIPS_IMMEDIATELY_ON_PURCHASE, transaction_filter=transaction)
+    ship_orders(
+        ship_add_labaccess=LABACCESS_SHIPS_IMMEDIATELY_ON_PURCHASE,
+        transaction_filter=transaction,
+        skip_ensure_accessy=skip_ensure_accessy,
+    )
 
 
 @nested_atomic
