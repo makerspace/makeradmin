@@ -165,7 +165,7 @@ class GiftCodeRoutesBase(ApiTest):
             self.assertNotIn(code, response.response.url)
 
 
-class GiftCodeLookupTest(GiftCodeRoutesBase):
+class GiftCodeRoutesLookupTest(GiftCodeRoutesBase):
     def test_lookup_without_login_gives_the_package_and_that_it_can_be_redeemed(self) -> None:
         code = self.create_code()
 
@@ -363,7 +363,7 @@ class GiftCodeLookupTest(GiftCodeRoutesBase):
         )
 
 
-class GiftCodeRedeemTest(GiftCodeRoutesBase):
+class GiftCodeRoutesRedeemTest(GiftCodeRoutesBase):
     def test_redeem_gives_access_through_a_completed_zero_kr_order(self) -> None:
         code = self.create_code()
         current_end = utc_now().date() + timedelta(days=20)
@@ -644,7 +644,7 @@ class GiftCodeRedeemTest(GiftCodeRoutesBase):
         return results
 
 
-class GiftCodeAttemptLimitTest(GiftCodeRoutesBase):
+class GiftCodeRoutesAttemptLimitTest(GiftCodeRoutesBase):
     def test_a_member_is_limited_after_ten_misses_and_the_code_stays_redeemable_later(self) -> None:
         code = self.create_code()
 
@@ -682,7 +682,7 @@ class GiftCodeAttemptLimitTest(GiftCodeRoutesBase):
             self.lookup(code, self.token).expect(200, data__reason="cancelled")
 
 
-class GiftCodeRouteInProcessTest(GiftCodeRoutesBase):
+class GiftCodeRoutesInProcessTest(GiftCodeRoutesBase):
     """
     The routes called inside the test process, with an address of the test's own choosing. Through the api the
     address is always the one the test container has, which every test shares, so a limit per address cannot be
