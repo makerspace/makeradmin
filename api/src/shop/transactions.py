@@ -173,7 +173,7 @@ def pending_actions_query(member_id: Optional[int] = None, transaction: Optional
     if member_id is not None:
         query = query.filter(Transaction.member_id == member_id)
     else:
-        # Exclude transactions with member_id set to None (Gift cards)
+        # Exclude transactions with member_id set to None (transactions without a member)
         query = query.filter(Transaction.member_id.isnot(None))
 
     return query

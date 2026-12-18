@@ -1,6 +1,6 @@
 # Shop and payments (`api/src/shop/`)
 
-Webshop, Stripe payments, subscriptions, gift cards and accounting export. Mistakes here charge members the wrong amount or break the bookkeeping, so keep changes small and covered by tests.
+Webshop, Stripe payments, subscriptions and accounting export. Mistakes here charge members the wrong amount or break the bookkeeping, so keep changes small and covered by tests.
 
 ## How Stripe and Makeradmin relate
 

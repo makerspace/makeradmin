@@ -18,7 +18,6 @@ export type MessageTemplate =
     | "quiz_reminder"
     | "membership_reminder"
     | "new_low_income_member"
-    | "gift_card_purchase"
     | "updated_member_info"
     | "memberbooth_label_report"
     | "memberbooth_label_cleaned_away"

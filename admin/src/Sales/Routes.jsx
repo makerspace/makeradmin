@@ -7,8 +7,6 @@ import AccountingCostCenter from "./AccountingCostCenter";
 import AccountingExport from "./AccountingExport";
 import AccountingProduct from "./AccountingProduct";
 import CategoryList from "./CategoryList";
-import GiftCardList from "./GiftCardList";
-import GiftCardShow from "./GiftCardShow";
 import GiftProduct from "./GiftProduct";
 import ImageList from "./ImageList";
 import OrderList from "./OrderList";
@@ -29,14 +27,6 @@ const routes = [
     {
         path: "order/:id",
         element: <OrderShow />,
-    },
-    {
-        path: "gift-card",
-        element: <GiftCardList />,
-    },
-    {
-        path: "gift-card/:id",
-        element: <GiftCardShow />,
     },
     {
         path: "gift-product",

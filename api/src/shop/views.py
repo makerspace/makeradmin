@@ -18,8 +18,6 @@ from sqlalchemy.exc import NoResultFound
 from shop import service
 from shop.entities import (
     category_entity,
-    gift_card_content_entity,
-    gift_card_entity,
     product_accounting_entity,
     product_action_entity,
     product_entity,
@@ -141,20 +139,6 @@ service.related_entity_routes(
     path="/transaction/<int:related_entity_id>/actions",
     entity=transaction_action_entity,
     relation=OrmSingleSingleRelation("actions", TransactionContent, "transaction_id"),
-    permission_list=WEBSHOP,
-)
-
-service.entity_routes(
-    path="/gift-card",
-    entity=gift_card_entity,
-    permission_list=WEBSHOP,
-    permission_read=WEBSHOP,
-)
-
-service.related_entity_routes(
-    path="/gift-card/<int:related_entity_id>/products",
-    entity=gift_card_content_entity,
-    relation=OrmSingeRelation("products", "gift_card_id"),
     permission_list=WEBSHOP,
 )
 
