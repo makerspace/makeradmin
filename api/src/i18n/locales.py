@@ -31,6 +31,9 @@ class brandTranslator(Protocol):
 class commonTranslator(Protocol):
     def __call__(self, key: Literal["todo","common:todo"]) -> str: ...
 
+class gift_codesTranslator(Protocol):
+    def __call__(self, key: Literal["refusal.base_membership_required","refusal.cancelled","refusal.expired","refusal.not_found","refusal.rate_limited","refusal.redeemed","gift_codes:refusal.base_membership_required","gift_codes:refusal.cancelled","gift_codes:refusal.expired","gift_codes:refusal.not_found","gift_codes:refusal.rate_limited","gift_codes:refusal.redeemed"]) -> str: ...
+
 class member_quizzesTranslator(Protocol):
     def __call__(self, key: Literal["error_loading","loading","no_quizzes","table.completion","table.correctly_answered","table.max_achieved","table.quiz","table.status","member_quizzes:error_loading","member_quizzes:loading","member_quizzes:no_quizzes","member_quizzes:table.completion","member_quizzes:table.correctly_answered","member_quizzes:table.max_achieved","member_quizzes:table.quiz","member_quizzes:table.status"]) -> str: ...
 
@@ -86,6 +89,10 @@ def translate(key: Literal["billing_address","email","homepage_url","makerspace_
 
 @overload
 def translate(key: Literal["todo","common:todo"]) -> str: ...
+
+
+@overload
+def translate(key: Literal["refusal.base_membership_required","refusal.cancelled","refusal.expired","refusal.not_found","refusal.rate_limited","refusal.redeemed","gift_codes:refusal.base_membership_required","gift_codes:refusal.cancelled","gift_codes:refusal.expired","gift_codes:refusal.not_found","gift_codes:refusal.rate_limited","gift_codes:refusal.redeemed"]) -> str: ...
 
 
 @overload
@@ -156,6 +163,10 @@ def translator(prefix: Literal['brand']) -> brandTranslator: ...
 
 @overload
 def translator(prefix: Literal['common']) -> commonTranslator: ...
+
+
+@overload
+def translator(prefix: Literal['gift_codes']) -> gift_codesTranslator: ...
 
 
 @overload

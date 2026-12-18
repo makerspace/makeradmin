@@ -1,0 +1,10 @@
+{
+    refusal: {
+        not_found: "Vi hittar inte den presentkoden. Kontrollera koden och försök igen.",
+        redeemed: "Den här presentkoden har redan använts.",
+        cancelled: "Den här presentkoden har annullerats.",
+        expired: "Den här presentkoden har gått ut.",
+        base_membership_required: "Den här presentkoden ger makerspace access, som kräver ett basmedlemsskap. Skaffa ett basmedlemsskap först och ange sedan koden igen.",
+        rate_limited: "För många koder som inte hittades. Vänta en stund och försök igen.",
+    },
+}
