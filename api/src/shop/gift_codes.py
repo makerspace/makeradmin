@@ -9,17 +9,25 @@ Failed attempts are stored with the member and IP address only.
 """
 
 import enum
+import ipaddress
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Optional
+from typing import Iterator, Optional
 from zoneinfo import ZoneInfo
 
-from membership.models import Member, Span
-from service.db import db_session, nested_atomic
-from service.error import BadRequest, NotFound
+from membership.membership import get_membership_summary
+from membership.models import Member
+from multiaccessy.invite import ensure_accessy_labaccess
+from service.db import db_session, db_session_factory, nested_atomic
+from service.error import GENERIC_500_ERROR_MESSAGE, BadRequest, InternalServerError, NotFound
+from service.logging import logger
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 
 from shop.models import (
+    GIFT_CODE_SEPARATORS,
     GiftCode,
     GiftCodeAttempt,
     Product,
@@ -93,49 +101,137 @@ def utc_now() -> datetime:
     return current_time().replace(tzinfo=None)
 
 
-def check_attempt_limit(member_id: Optional[int], ip_address: str) -> None:
-    """Raise GiftCodeRateLimited when the member or the IP address has reached its limit in the last hour."""
-    since = utc_now() - FAILED_ATTEMPT_WINDOW
-
-    if member_id is not None:
-        member_attempts = (
-            db_session.query(GiftCodeAttempt)
-            .filter(GiftCodeAttempt.member_id == member_id, GiftCodeAttempt.created_at >= since)
-            .count()
-        )
-        if member_attempts >= MAX_FAILED_ATTEMPTS_PER_MEMBER:
-            raise GiftCodeRateLimited()
-
-    ip_attempts = (
-        db_session.query(GiftCodeAttempt)
-        .filter(GiftCodeAttempt.ip_address == ip_address, GiftCodeAttempt.created_at >= since)
-        .count()
-    )
-    if ip_attempts >= MAX_FAILED_ATTEMPTS_PER_IP_ADDRESS:
-        raise GiftCodeRateLimited()
-
-
-def record_failed_attempt(member_id: Optional[int], ip_address: str) -> None:
+def normalise_ip_address(ip_address: str) -> str:
     """
-    Store a failed attempt and delete the ones older than the retention. This commits, because the caller raises an
-    error right after and the attempt has to survive the rollback that follows.
+    The form in which attempts are counted. An IPv6 address stands for its /64 network, because one household or
+    device gets a whole /64 and can use any address in it. An IPv4-mapped IPv6 address counts as the IPv4 address.
+    Raises ValueError when the text is not an IP address.
+    """
+    address = ipaddress.ip_address(ip_address.strip())
+    if isinstance(address, ipaddress.IPv4Address):
+        return str(address)
+    if address.ipv4_mapped is not None:
+        return str(address.ipv4_mapped)
+    return str(ipaddress.IPv6Address(int(address) >> 64 << 64))
+
+
+def reserve_attempt(member_id: Optional[int], ip_address: str) -> int:
+    """
+    Record an attempt before the code is looked up, and raise GiftCodeRateLimited (removing the attempt again) when
+    that takes the member or the IP address over its limit in the last hour. Recording first and counting after means
+    that requests running at the same moment see each other, so they cannot all slip in under the limit.
+
+    This uses its own session and commits at once, so it neither commits nor rolls back what the caller has pending,
+    and keeps no lock. Returns the id of the attempt.
     """
     now = utc_now()
-    db_session.query(GiftCodeAttempt).filter(GiftCodeAttempt.created_at < now - FAILED_ATTEMPT_RETENTION).delete()
-    db_session.add(GiftCodeAttempt(member_id=member_id, ip_address=ip_address, created_at=now))
-    db_session.commit()
+    since = now - FAILED_ATTEMPT_WINDOW
+    with db_session_factory() as session:
+        attempt = GiftCodeAttempt(member_id=member_id, ip_address=ip_address, created_at=now)
+        session.add(attempt)
+        session.flush()
+        attempt_id = attempt.id
+        session.commit()
+
+        ip_attempts = (
+            session.query(GiftCodeAttempt)
+            .filter(GiftCodeAttempt.ip_address == ip_address, GiftCodeAttempt.created_at >= since)
+            .count()
+        )
+        member_attempts = 0
+        if member_id is not None:
+            member_attempts = (
+                session.query(GiftCodeAttempt)
+                .filter(GiftCodeAttempt.member_id == member_id, GiftCodeAttempt.created_at >= since)
+                .count()
+            )
+        if ip_attempts > MAX_FAILED_ATTEMPTS_PER_IP_ADDRESS or member_attempts > MAX_FAILED_ATTEMPTS_PER_MEMBER:
+            session.query(GiftCodeAttempt).filter(GiftCodeAttempt.id == attempt_id).delete()
+            session.commit()
+            raise GiftCodeRateLimited()
+    return attempt_id
+
+
+def release_attempt(attempt_id: int) -> None:
+    """Remove an attempt that turned out not to be a miss. A failure here only leaves the attempt counted."""
+    try:
+        with db_session_factory() as session:
+            session.query(GiftCodeAttempt).filter(GiftCodeAttempt.id == attempt_id).delete()
+            session.commit()
+    except SQLAlchemyError as e:
+        logger.warning(f"could not remove gift code attempt {attempt_id}: {type(e).__name__}")
+
+
+def delete_old_attempts() -> None:
+    """
+    Delete the attempts older than the retention. This is a transaction of its own, because deleting a range and
+    inserting in the same transaction can deadlock with another request doing the same.
+    """
+    try:
+        with db_session_factory() as session:
+            session.query(GiftCodeAttempt).filter(
+                GiftCodeAttempt.created_at < utc_now() - FAILED_ATTEMPT_RETENTION
+            ).delete()
+            session.commit()
+    except SQLAlchemyError as e:
+        logger.warning(f"could not delete old gift code attempts: {type(e).__name__}")
+
+
+@contextmanager
+def failed_attempt_guard(member_id: Optional[int], ip_address: str) -> Iterator[None]:
+    """
+    Counts the attempt as a failure when the block raises GiftCodeNotFound, and not otherwise. Raises
+    GiftCodeRateLimited without running the block when the member or the IP address has used up its attempts.
+    """
+    attempt_id = reserve_attempt(member_id, normalise_ip_address(ip_address))
+    missed = False
+    try:
+        yield
+    except GiftCodeNotFound:
+        missed = True
+        raise
+    finally:
+        if missed:
+            delete_old_attempts()
+        else:
+            release_attempt(attempt_id)
+
+
+def stored_form_of_typed_code(code: str) -> Optional[str]:
+    """
+    The stored form of the typed code, or None when no stored code can look like that. Stored codes only have ASCII
+    letters and digits. That is checked before upper casing, because upper casing turns some other characters into
+    ASCII letters (the long s into S, for example), and then another text could stand for the same code.
+    """
+    compact = GIFT_CODE_SEPARATORS.sub("", code)
+    if not (compact.isascii() and compact.isalnum()):
+        return None
+    return normalise_gift_code(compact)
 
 
 def find_gift_code(code: str, lock: bool = False) -> Optional[GiftCode]:
     """
-    Find the code that the typed text stands for. With `lock` the row is locked until the transaction ends, so that
-    two requests cannot redeem the same code.
+    Find the code that the typed text stands for. With `lock` the row is read again from the database and locked
+    until the transaction ends, so that two requests cannot redeem the same code.
     """
-    normalised = normalise_gift_code(code)
+    normalised = stored_form_of_typed_code(code)
+    if normalised is None:
+        return None
     query = db_session.query(GiftCode).filter(GiftCode.code == normalised)
     if lock:
-        query = query.with_for_update()
-    gift_code = query.one_or_none()
+        # Without populate_existing a row that is already loaded in the session keeps the status it had then.
+        query = query.populate_existing().with_for_update()
+
+    failure: Optional[str] = None
+    try:
+        gift_code = query.one_or_none()
+    except SQLAlchemyError as e:
+        # The exception carries the query's parameters, which include the code, and the error handlers log it.
+        failure = type(e).__name__
+    if failure is not None:
+        # Raised outside the except block, so that the original exception is not attached as the context.
+        raise InternalServerError(message=GENERIC_500_ERROR_MESSAGE, log=f"gift code lookup failed: {failure}")
+
     # The database compares with a collation that ignores accents, so a typed code with accents can match a stored
     # one. Only an exact match counts.
     if gift_code is None or gift_code.code != normalised:
@@ -143,16 +239,13 @@ def find_gift_code(code: str, lock: bool = False) -> Optional[GiftCode]:
     return gift_code
 
 
-def has_base_membership(member: Member, today: date) -> bool:
-    return any(
-        span.type == Span.MEMBERSHIP and span.enddate >= today and span.deleted_at is None for span in member.spans
-    )
-
-
 def refusal_for(
-    gift_code: GiftCode, product: Product, member: Optional[Member], today: date
+    gift_code: GiftCode, product: Product, member: Optional[Member], today: date, lock_actions: bool = False
 ) -> Optional[GiftCodeRefusal]:
-    """The reason the code cannot be redeemed, or None. The member is only checked when it is given."""
+    """
+    The reason the code cannot be redeemed, or None. The member is only checked when it is given. With `lock_actions`
+    the package's actions are read with a lock, so that an admin cannot change them before the order copies them.
+    """
     if gift_code.status == GiftCode.Status.redeemed:
         return GiftCodeRefusal.redeemed
     if gift_code.status == GiftCode.Status.cancelled:
@@ -161,16 +254,16 @@ def refusal_for(
         return GiftCodeRefusal.expired
 
     if member is not None:
-        action_types = {
-            action.action_type
-            for action in db_session.query(ProductAction).filter(
-                ProductAction.product_id == product.id, ProductAction.deleted_at.is_(None)
-            )
-        }
+        actions = db_session.query(ProductAction.action_type).filter(
+            ProductAction.product_id == product.id, ProductAction.deleted_at.is_(None)
+        )
+        if lock_actions:
+            actions = actions.with_for_update(read=True)
+        action_types = {action_type for (action_type,) in actions}
         try:
             validate_labaccess_puchase_with_valid_base_membership(
                 labaccess_in_cart=ProductAction.ADD_LABACCESS_DAYS in action_types,
-                member_has_base_membership=has_base_membership(member, today),
+                member_has_base_membership=get_membership_summary(member.member_id, at_date=today).membership_active,
                 base_membership_in_cart=ProductAction.ADD_MEMBERSHIP_DAYS in action_types,
             )
         except BadRequest:
@@ -184,46 +277,60 @@ def lookup_gift_code(code: str, member_id: Optional[int], ip_address: str) -> Gi
     Tell what a code gives and whether it can be redeemed by the member (anyone when not logged in). A code that does
     not exist counts as a failed attempt.
     """
-    check_attempt_limit(member_id, ip_address)
+    with failed_attempt_guard(member_id, ip_address):
+        gift_code = find_gift_code(code)
+        if gift_code is None:
+            raise GiftCodeNotFound()
 
-    gift_code = find_gift_code(code)
-    if gift_code is None:
-        record_failed_attempt(member_id, ip_address)
-        raise GiftCodeNotFound()
-
-    product = db_session.get(Product, gift_code.product_id)
-    assert product is not None
-    member = db_session.get(Member, member_id) if member_id is not None else None
-    return GiftCodeLookup(product=product, refusal=refusal_for(gift_code, product, member, stockholm_today()))
+        product = db_session.get(Product, gift_code.product_id)
+        assert product is not None
+        member = db_session.get(Member, member_id) if member_id is not None else None
+        return GiftCodeLookup(product=product, refusal=refusal_for(gift_code, product, member, stockholm_today()))
 
 
 def redeem_gift_code(code: str, member_id: int, ip_address: str) -> GiftCode:
     """
     Give the member the code's package. Raises GiftCodeNotFound (counts as a failed attempt), GiftCodeRefused and
-    GiftCodeRateLimited. Everything is committed together or not at all.
+    GiftCodeRateLimited. Everything is committed together or not at all. Door access is updated after the commit,
+    so a rollback cannot leave a grant behind in Accessy.
+
+    The caller's session must have nothing pending: it is committed first. MySQL gives a transaction the data as it was
+    when the transaction first read, and a request has usually read something by now. Without a new transaction,
+    a redemption that waited for another one by the same member would not see the days that one added.
     """
-    check_attempt_limit(member_id, ip_address)
+    with failed_attempt_guard(member_id, ip_address):
+        db_session.commit()
+        gift_code = _redeem(code, member_id)
 
     try:
-        return _redeem(code, member_id)
-    except GiftCodeNotFound:
-        record_failed_attempt(member_id, ip_address)
-        raise
+        ensure_accessy_labaccess(member_id)
+    except Exception as e:
+        # The code is redeemed and the access is in the database, so this must not fail the request. The member
+        # can add themselves later, and the daily sync fixes the rest.
+        logger.warning(f"failed to ensure accessy labaccess after gift code redemption, member {member_id}: {e}")
+    return gift_code
 
 
 @nested_atomic
 def _redeem(code: str, member_id: int) -> GiftCode:
+    # The member row is locked before the code row, always in that order. Two redemptions by the same member then
+    # run one after the other, and the second one adds its days after the first one's.
+    locked_member_id = db_session.execute(
+        select(Member.member_id).where(Member.member_id == member_id).with_for_update()
+    ).scalar_one_or_none()
+    if locked_member_id is None:
+        raise NotFound(message=f"Could not find member with id {member_id}.")
+
     gift_code = find_gift_code(code, lock=True)
     if gift_code is None:
         raise GiftCodeNotFound()
 
     member = db_session.get(Member, member_id)
-    if member is None:
-        raise NotFound(message=f"Could not find member with id {member_id}.")
+    assert member is not None
     product = db_session.get(Product, gift_code.product_id)
     assert product is not None
 
-    refusal = refusal_for(gift_code, product, member, stockholm_today())
+    refusal = refusal_for(gift_code, product, member, stockholm_today(), lock_actions=True)
     if refusal is not None:
         raise GiftCodeRefused(refusal)
 
@@ -239,5 +346,5 @@ def _redeem(code: str, member_id: int) -> GiftCode:
     gift_code.redeemed_transaction_id = transaction.id
     db_session.flush()
 
-    complete_paid_transaction(transaction)
+    complete_paid_transaction(transaction, skip_ensure_accessy=True)
     return gift_code

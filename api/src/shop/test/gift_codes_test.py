@@ -1,4 +1,6 @@
 import logging
+import re
+import traceback
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Optional
@@ -13,6 +15,7 @@ import shop.models
 from membership.models import Span
 from messages.models import Message
 from service.db import db_session
+from service.error import InternalServerError, log
 from shop.gift_codes import (
     FAILED_ATTEMPT_RETENTION,
     FAILED_ATTEMPT_WINDOW,
@@ -23,6 +26,7 @@ from shop.gift_codes import (
     GiftCodeRefusal,
     GiftCodeRefused,
     lookup_gift_code,
+    normalise_ip_address,
     redeem_gift_code,
 )
 from shop.models import (
@@ -34,7 +38,9 @@ from shop.models import (
     TransactionAction,
     TransactionContent,
 )
-from sqlalchemy import event
+from sqlalchemy import event, text
+from sqlalchemy.dialects import mysql
+from sqlalchemy.exc import OperationalError
 from test_aid.test_base import FlaskTestBase
 
 IP = "203.0.113.7"
@@ -129,6 +135,31 @@ class GiftCodeNormaliseTest(GiftCodesTestBase):
         ):
             with self.subTest(typed=typed):
                 self.assertEqual(product.id, lookup_gift_code(typed, None, IP).product.id)
+
+    def test_dashes_that_look_like_hyphens_do_not_matter(self) -> None:
+        product = self.create_package()
+        self.create_code(product, code="GIFTAB12CD34")
+
+        for name, dash in (
+            ("hyphen", "\u2010"),
+            ("non-breaking hyphen", "\u2011"),
+            ("figure dash", "\u2012"),
+            ("en dash", "\u2013"),
+            ("em dash", "\u2014"),
+            ("horizontal bar", "\u2015"),
+            ("minus sign", "\u2212"),
+        ):
+            with self.subTest(name):
+                self.assertEqual(product.id, lookup_gift_code(f"gift{dash}ab12{dash}cd34", None, IP).product.id)
+
+    def test_characters_that_upper_case_to_ascii_letters_do_not_match(self) -> None:
+        self.create_code(self.create_package(), code="GIFTAS12CD34")
+
+        # The long s and the dotless i turn into the ASCII letters S and I when upper cased.
+        for typed in ("GIFT-A\u017f12-CD34", "g\u0131ftas12cd34"):
+            with self.subTest(typed=typed):
+                with self.assertRaises(GiftCodeNotFound):
+                    lookup_gift_code(typed, None, IP)
 
     def test_empty_and_blank_input_is_not_found(self) -> None:
         self.create_code(self.create_package())
@@ -286,6 +317,25 @@ class GiftCodeLookupTest(GiftCodesTestBase):
         _, code = self.create_code(self.create_package(labaccess_days=60))
         member = self.db.create_member()
         self.db.create_span(member=member, type=Span.MEMBERSHIP, startdate=TODAY - timedelta(days=364), enddate=TODAY)
+
+        self.assertTrue(lookup_gift_code(code, member.member_id, IP).can_redeem)
+
+    def test_base_membership_that_starts_tomorrow_does_not_count(self) -> None:
+        _, code = self.create_code(self.create_package(labaccess_days=60))
+        member = self.db.create_member()
+        self.db.create_span(
+            member=member,
+            type=Span.MEMBERSHIP,
+            startdate=TODAY + timedelta(days=1),
+            enddate=TODAY + timedelta(days=365),
+        )
+
+        self.assertEqual(GiftCodeRefusal.base_membership_required, lookup_gift_code(code, member.member_id, IP).refusal)
+
+    def test_base_membership_that_starts_today_counts(self) -> None:
+        _, code = self.create_code(self.create_package(labaccess_days=60))
+        member = self.db.create_member()
+        self.db.create_span(member=member, type=Span.MEMBERSHIP, startdate=TODAY, enddate=TODAY + timedelta(days=365))
 
         self.assertTrue(lookup_gift_code(code, member.member_id, IP).can_redeem)
 
@@ -468,6 +518,31 @@ class GiftCodeRedeemTest(GiftCodesTestBase):
         for statement in gift_code_selects:
             self.assertIn("FOR UPDATE", statement)
 
+    def test_redeem_locks_the_member_then_the_code_then_reads_the_package_actions_with_a_lock(self) -> None:
+        _, code = self.create_code(self.create_package(labaccess_days=60))
+        member = self.create_member_with_base_membership()
+        locking_selects: list[str] = []
+        session = db_session()
+
+        @event.listens_for(session, "do_orm_execute")
+        def record(execute_state: Any) -> None:
+            if execute_state.is_select:
+                statement = str(execute_state.statement.compile(dialect=mysql.dialect()))
+                if "FOR UPDATE" in statement or "FOR SHARE" in statement or "LOCK IN SHARE MODE" in statement:
+                    locking_selects.append(statement)
+
+        self.addCleanup(event.remove, session, "do_orm_execute", record)
+
+        redeem_gift_code(code, member.member_id, IP)
+
+        tables = [re.findall(r"FROM (\w+)", statement)[0] for statement in locking_selects]
+        self.assertEqual(
+            ["membership_members", "webshop_gift_codes", "webshop_product_actions"], tables[:3], msg=locking_selects
+        )
+        self.assertIn("FOR UPDATE", locking_selects[0])
+        self.assertIn("FOR UPDATE", locking_selects[1])
+        self.assertTrue("FOR SHARE" in locking_selects[2] or "LOCK IN SHARE MODE" in locking_selects[2])
+
     def test_unknown_code_is_not_found_and_counts_as_an_attempt(self) -> None:
         member = self.create_member_with_base_membership()
 
@@ -528,6 +603,26 @@ class GiftCodeRedeemTest(GiftCodesTestBase):
         self.assertIsNone(gift_code.redeemed_transaction_id)
         self.assertEqual(0, db_session.query(Transaction).count())
         self.assertEqual([], self.attempts())
+
+    def test_base_membership_that_starts_tomorrow_does_not_give_access_today(self) -> None:
+        gift_code, code = self.create_code(self.create_package(labaccess_days=60))
+        member = self.db.create_member(labaccess_agreement_at=utc_now())
+        self.db.create_span(
+            member=member,
+            type=Span.MEMBERSHIP,
+            startdate=TODAY + timedelta(days=1),
+            enddate=TODAY + timedelta(days=365),
+        )
+
+        with self.assertRaises(GiftCodeRefused) as raised:
+            redeem_gift_code(code, member.member_id, IP)
+
+        self.assertEqual(GiftCodeRefusal.base_membership_required, raised.exception.reason)
+        db_session.refresh(gift_code)
+        self.assertEqual(GiftCode.Status.active, gift_code.status)
+        self.assertEqual(
+            0, db_session.query(Span).filter(Span.member_id == member.member_id, Span.type == Span.LABACCESS).count()
+        )
 
     def test_member_can_redeem_after_getting_a_base_membership(self) -> None:
         gift_code, code = self.create_code(self.create_package(labaccess_days=60))
@@ -729,15 +824,50 @@ class GiftCodeAttemptLimitTest(GiftCodesTestBase):
         self.assertEqual(IP, attempt.ip_address)
         self.assertEqual(utc_now(), attempt.created_at)
 
-    def test_longest_ip_address_is_recorded_and_counted(self) -> None:
-        ipv6 = "0000:0000:0000:0000:0000:ffff:255.255.255.255"
-        self.assertEqual(45, len(ipv6))
+    def test_ipv6_addresses_in_the_same_64_network_share_the_limit(self) -> None:
+        self.add_attempts(MAX_FAILED_ATTEMPTS_PER_IP_ADDRESS, ip_address="2001:db8:0:1::")
+
+        for typed in ("2001:db8::1:0:0:0:1", "2001:0DB8:0000:0001:ffff:ffff:ffff:ffff", "2001:db8:0:1::"):
+            with self.subTest(typed=typed):
+                with self.assertRaises(GiftCodeRateLimited):
+                    lookup_gift_code("NOSUCHCODE", None, typed)
 
         with self.assertRaises(GiftCodeNotFound):
-            lookup_gift_code("NOSUCHCODE", None, ipv6)
+            lookup_gift_code("NOSUCHCODE", None, "2001:db8:0:2::1")
+
+    def test_ipv6_attempts_are_recorded_as_the_64_network(self) -> None:
+        with self.assertRaises(GiftCodeNotFound):
+            lookup_gift_code("NOSUCHCODE", None, "2001:DB8:0:0:0:0:0:1")
 
         (attempt,) = self.attempts()
-        self.assertEqual(ipv6, attempt.ip_address)
+        self.assertEqual("2001:db8::", attempt.ip_address)
+
+    def test_ipv4_mapped_ipv6_address_counts_as_the_ipv4_address(self) -> None:
+        self.add_attempts(MAX_FAILED_ATTEMPTS_PER_IP_ADDRESS, ip_address=IP)
+
+        with self.assertRaises(GiftCodeRateLimited):
+            lookup_gift_code("NOSUCHCODE", None, f"::ffff:{IP}")
+
+    def test_longest_ip_address_is_recorded_and_counted(self) -> None:
+        for typed, stored in (
+            ("255.255.255.255", "255.255.255.255"),
+            ("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", "ffff:ffff:ffff:ffff::"),
+            ("0000:0000:0000:0000:0000:ffff:255.255.255.255", "255.255.255.255"),
+        ):
+            with self.subTest(typed=typed):
+                db_session.query(GiftCodeAttempt).delete()
+                db_session.commit()
+                with self.assertRaises(GiftCodeNotFound):
+                    lookup_gift_code("NOSUCHCODE", None, typed)
+                (attempt,) = self.attempts()
+                self.assertEqual(stored, attempt.ip_address)
+
+    def test_text_that_is_not_an_ip_address_is_refused_without_recording_anything(self) -> None:
+        for typed in ("", " ", "not an address", "203.0.113.256", "203.0.113.7/24", "2001:db8::1::2", "A" * 100):
+            with self.subTest(typed=typed):
+                with self.assertRaises(ValueError):
+                    lookup_gift_code("NOSUCHCODE", None, typed)
+        self.assertEqual([], self.attempts())
 
     def test_recording_an_attempt_deletes_attempts_older_than_24_hours(self) -> None:
         self.add_attempts(2, ip_address=OTHER_IP, age=FAILED_ATTEMPT_RETENTION + timedelta(minutes=1))
@@ -782,3 +912,178 @@ class GiftCodeStockholmDateTest(GiftCodesTestBase):
         member = self.create_member_with_base_membership()
 
         redeem_gift_code(code, member.member_id, IP)
+
+
+class NormaliseIpAddressTest(GiftCodesTestBase):
+    def test_ipv4_is_kept_and_ipv6_becomes_its_64_network(self) -> None:
+        for typed, expected in (
+            ("203.0.113.7", "203.0.113.7"),
+            (" 203.0.113.7\n", "203.0.113.7"),
+            ("2001:db8::1", "2001:db8::"),
+            ("2001:DB8:0:0:0:0:0:1", "2001:db8::"),
+            ("2001:db8:0:1:ffff:ffff:ffff:ffff", "2001:db8:0:1::"),
+            ("2001:db8:0:1::", "2001:db8:0:1::"),
+            ("::ffff:203.0.113.7", "203.0.113.7"),
+            ("fe80::1%eth0", "fe80::"),
+            ("::1", "::"),
+        ):
+            with self.subTest(typed=typed):
+                self.assertEqual(expected, normalise_ip_address(typed))
+
+    def test_the_result_fits_the_column(self) -> None:
+        for typed in ("255.255.255.255", "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", "::ffff:255.255.255.255"):
+            self.assertLessEqual(len(normalise_ip_address(typed)), 45)
+
+
+class GiftCodeFreshStateTest(GiftCodesTestBase):
+    def test_redeem_sees_a_status_that_changed_after_the_code_was_loaded(self) -> None:
+        gift_code, code = self.create_code(self.create_package())
+        member = self.create_member_with_base_membership()
+        loaded = db_session.get(GiftCode, gift_code.id)
+        self.assertEqual(GiftCode.Status.active, loaded.status)
+        # Another request redeemed the code after this session loaded it.
+        db_session.execute(
+            text("UPDATE webshop_gift_codes SET status = 'redeemed' WHERE id = :id"), {"id": gift_code.id}
+        )
+
+        with self.assertRaises(GiftCodeRefused) as raised:
+            redeem_gift_code(code, member.member_id, IP)
+
+        self.assertEqual(GiftCodeRefusal.redeemed, raised.exception.reason)
+        self.assertEqual(0, db_session.query(Transaction).count())
+
+    def test_redeem_sees_a_code_that_was_cancelled_after_it_was_loaded(self) -> None:
+        gift_code, code = self.create_code(self.create_package())
+        member = self.create_member_with_base_membership()
+        loaded = db_session.get(GiftCode, gift_code.id)
+        self.assertEqual(GiftCode.Status.active, loaded.status)
+        db_session.execute(
+            text("UPDATE webshop_gift_codes SET status = 'cancelled' WHERE id = :id"), {"id": gift_code.id}
+        )
+
+        with self.assertRaises(GiftCodeRefused) as raised:
+            redeem_gift_code(code, member.member_id, IP)
+
+        self.assertEqual(GiftCodeRefusal.cancelled, raised.exception.reason)
+
+
+class GiftCodeDatabaseErrorTest(GiftCodesTestBase):
+    """A database error carries the query's parameters, and the code is one of them."""
+
+    def raise_database_error(self, *args: Any, **kwargs: Any) -> Any:
+        raise OperationalError(
+            "SELECT * FROM webshop_gift_codes WHERE code = %(code_1)s FOR UPDATE",
+            {"code_1": "SECRETGIFTCODE"},
+            Exception("(1205, 'Lock wait timeout exceeded; try restarting transaction')"),
+        )
+
+    def assert_error_has_no_code(self, error: BaseException) -> None:
+        self.assertIsNone(error.__cause__)
+        self.assertIsNone(error.__context__)
+        for text_with_error in (str(error), repr(error), "".join(traceback.format_exception(error))):
+            self.assertNotIn("SECRETGIFTCODE", text_with_error)
+
+    def test_the_test_error_does_carry_the_code(self) -> None:
+        with self.assertRaises(OperationalError) as raised:
+            self.raise_database_error()
+        self.assertIn("SECRETGIFTCODE", str(raised.exception))
+
+    def test_lookup_error_does_not_carry_the_code(self) -> None:
+        with patch("sqlalchemy.orm.Query.one_or_none", self.raise_database_error):
+            with self.assertRaises(InternalServerError) as raised:
+                lookup_gift_code("secret-gift-code", None, IP)
+
+        self.assert_error_has_no_code(raised.exception)
+
+    def test_redeem_error_does_not_carry_the_code(self) -> None:
+        member = self.create_member_with_base_membership()
+
+        with patch("sqlalchemy.orm.Query.one_or_none", self.raise_database_error):
+            with self.assertRaises(InternalServerError) as raised:
+                redeem_gift_code("secret-gift-code", member.member_id, IP)
+
+        self.assert_error_has_no_code(raised.exception)
+
+    def test_error_is_not_logged_with_the_code(self) -> None:
+        with patch("sqlalchemy.orm.Query.one_or_none", self.raise_database_error):
+            with self.assertRaises(InternalServerError) as raised:
+                lookup_gift_code("secret-gift-code", None, IP)
+        with self.assertLogs(level="DEBUG") as logs:
+            logging.getLogger("makeradmin").info("start")
+            # What the API's error handler logs for an error of this kind.
+            log(raised.exception.level, raised.exception.log)
+
+        self.assertNotIn("SECRETGIFTCODE", "\n".join(logs.output))
+        self.assertIn("OperationalError", "\n".join(logs.output))
+
+    def test_a_database_error_does_not_count_as_a_failed_attempt(self) -> None:
+        with patch("sqlalchemy.orm.Query.one_or_none", self.raise_database_error):
+            with self.assertRaises(InternalServerError):
+                lookup_gift_code("secret-gift-code", None, IP)
+
+        self.assertEqual([], self.attempts())
+
+
+class GiftCodeAccessyTest(GiftCodesTestBase):
+    """Door access is updated after the redemption is committed."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        secret = patch("multiaccessy.invite.ACCESSY_CLIENT_SECRET", "secret")
+        sync = patch("multiaccessy.invite.sync")
+        secret.start()
+        self.sync = sync.start()
+        self.addCleanup(secret.stop)
+        self.addCleanup(sync.stop)
+
+    def redeem_new_code(self) -> tuple[GiftCode, membership.models.Member]:
+        gift_code, code = self.create_code(self.create_package(labaccess_days=60))
+        member = self.create_member_with_base_membership(labaccess_agreement_at=utc_now())
+        redeem_gift_code(code, member.member_id, IP)
+        return gift_code, member
+
+    def test_accessy_is_updated_once_the_redemption_is_committed(self) -> None:
+        # A rollback undoes everything that is not committed, so the redemption only survives if it was committed first.
+        self.sync.side_effect = lambda member_id: db_session.rollback()
+
+        gift_code, member = self.redeem_new_code()
+
+        self.sync.assert_called_once_with(member_id=member.member_id)
+        db_session.refresh(gift_code)
+        self.assertEqual(GiftCode.Status.redeemed, gift_code.status)
+        self.assertEqual(
+            1, db_session.query(Span).filter(Span.member_id == member.member_id, Span.type == Span.LABACCESS).count()
+        )
+        self.assertEqual(1, db_session.query(Transaction).count())
+
+    def test_the_redemption_stands_when_accessy_fails(self) -> None:
+        self.sync.side_effect = RuntimeError("accessy is down")
+
+        gift_code, member = self.redeem_new_code()
+
+        db_session.refresh(gift_code)
+        self.assertEqual(GiftCode.Status.redeemed, gift_code.status)
+        self.assertEqual(
+            1, db_session.query(Span).filter(Span.member_id == member.member_id, Span.type == Span.LABACCESS).count()
+        )
+
+    def test_accessy_is_not_updated_when_the_redemption_fails(self) -> None:
+        gift_code, code = self.create_code(self.create_package(labaccess_days=60))
+        member = self.create_member_with_base_membership(labaccess_agreement_at=utc_now())
+
+        with patch("shop.transactions.add_membership_days", side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError):
+                redeem_gift_code(code, member.member_id, IP)
+
+        self.sync.assert_not_called()
+        db_session.refresh(gift_code)
+        self.assertEqual(GiftCode.Status.active, gift_code.status)
+
+    def test_accessy_is_not_updated_when_the_code_is_refused(self) -> None:
+        _, code = self.create_code(self.create_package(), status=GiftCode.Status.redeemed)
+        member = self.create_member_with_base_membership(labaccess_agreement_at=utc_now())
+
+        with self.assertRaises(GiftCodeRefused):
+            redeem_gift_code(code, member.member_id, IP)
+
+        self.sync.assert_not_called()

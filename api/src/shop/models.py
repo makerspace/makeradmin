@@ -310,9 +310,14 @@ class StripePending(Base):
         return f"StripePending(id={self.id}, stripe_token={self.stripe_token})"
 
 
+# Whitespace, the hyphen and the dashes and minus sign that look like it (U+2010 to U+2015 and U+2212). Phones and
+# word processors replace a typed hyphen with one of them.
+GIFT_CODE_SEPARATORS = re.compile(r"[\s\-\u2010-\u2015\u2212]+")
+
+
 def normalise_gift_code(code: str) -> str:
-    """Return the stored form of a gift code: upper case, without whitespace and hyphens."""
-    return re.sub(r"[\s-]+", "", code).upper()
+    """Return the stored form of a gift code: upper case, without whitespace and hyphens or look-alikes of them."""
+    return GIFT_CODE_SEPARATORS.sub("", code).upper()
 
 
 class GiftCode(Base):
