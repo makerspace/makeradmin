@@ -28,3 +28,9 @@ site/
 
 # VS code
 .vscode/launch.json
+
+# Database dumps and data. They contain members' personal data.
+/*.sql
+data/db_backup/
+data/dbexport/
+data/mysql/
