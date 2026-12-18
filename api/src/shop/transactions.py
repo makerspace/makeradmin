@@ -112,9 +112,8 @@ def get_source_transaction(source_id: str) -> Optional[Transaction]:
         raise InternalServerError(log=f"stripe token {source_id} has multiple transactions, this is a bug") from e
 
 
-@nested_atomic
-def commit_transaction_to_db(member_id: int, total_amount: Decimal, contents: List[TransactionContent]) -> Transaction:
-    """Save as new transaction with transaction content in db and return it transaction."""
+def add_transaction_to_db(member_id: int, total_amount: Decimal, contents: List[TransactionContent]) -> Transaction:
+    """Add a new pending transaction with its content and actions to the session, without committing."""
 
     transaction = Transaction(member_id=member_id, amount=total_amount, status=Transaction.Status.pending)
 
@@ -143,6 +142,13 @@ def commit_transaction_to_db(member_id: int, total_amount: Decimal, contents: Li
         )
 
     return transaction
+
+
+@nested_atomic
+def commit_transaction_to_db(member_id: int, total_amount: Decimal, contents: List[TransactionContent]) -> Transaction:
+    """Save as new transaction with transaction content in db and return it transaction."""
+
+    return add_transaction_to_db(member_id, total_amount, contents)
 
 
 def commit_fail_transaction(transaction: Transaction) -> None:
@@ -323,11 +329,13 @@ def ship_orders(
     transaction_filter: Optional[Transaction] = None,
     member_id: Optional[int] = None,
     current_time: Optional[datetime] = None,
+    skip_ensure_accessy: bool = False,
 ) -> None:
     """
     Completes all orders for purchasing lab access and updates existing keys with new dates.
     If a user does not meet requirements for order (for example labaccess needs phone, signed agreement etc), then the order will remain as not completed.
     If transaction is set this is done only for that transaction.
+    With skip_ensure_accessy the caller updates Accessy itself, for example after committing.
     """
     if current_time is None:
         current_time = datetime.now(timezone.utc)
@@ -335,7 +343,9 @@ def ship_orders(
     for action, content, transaction in pending_actions_query(member_id=member_id, transaction=transaction_filter):
         if ship_add_labaccess and action.action_type == ProductAction.ADD_LABACCESS_DAYS:
             try:
-                ship_add_labaccess_action(action, transaction, current_time=current_time)
+                ship_add_labaccess_action(
+                    action, transaction, current_time=current_time, skip_ensure_accessy=skip_ensure_accessy
+                )
             except AccessyError as e:
                 logger.warning(
                     f"failed to ensure accessy labacess, skipping, member (id {transaction.member_id}, number {transaction.member.member_number}) can self service add later: {e}"
@@ -357,8 +367,8 @@ def ship_labaccess_orders(
             )
 
 
-@nested_atomic
-def payment_success(transaction: Transaction) -> None:
+def complete_paid_transaction(transaction: Transaction, skip_ensure_accessy: bool = False) -> None:
+    """Complete a transaction whose payment is confirmed and ship its orders, without committing."""
     complete_transaction(transaction)
 
     member: Member = transaction.member
@@ -366,7 +376,16 @@ def payment_success(transaction: Transaction) -> None:
         # Members are activated when they make their first purchase
         activate_member(transaction.member)
 
-    ship_orders(ship_add_labaccess=LABACCESS_SHIPS_IMMEDIATELY_ON_PURCHASE, transaction_filter=transaction)
+    ship_orders(
+        ship_add_labaccess=LABACCESS_SHIPS_IMMEDIATELY_ON_PURCHASE,
+        transaction_filter=transaction,
+        skip_ensure_accessy=skip_ensure_accessy,
+    )
+
+
+@nested_atomic
+def payment_success(transaction: Transaction) -> None:
+    complete_paid_transaction(transaction)
 
 
 def refuse_gift_packages(cart: List[CartItem]) -> None:
