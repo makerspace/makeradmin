@@ -112,9 +112,8 @@ def get_source_transaction(source_id: str) -> Optional[Transaction]:
         raise InternalServerError(log=f"stripe token {source_id} has multiple transactions, this is a bug") from e
 
 
-@nested_atomic
-def commit_transaction_to_db(member_id: int, total_amount: Decimal, contents: List[TransactionContent]) -> Transaction:
-    """Save as new transaction with transaction content in db and return it transaction."""
+def add_transaction_to_db(member_id: int, total_amount: Decimal, contents: List[TransactionContent]) -> Transaction:
+    """Add a new pending transaction with its content and actions to the session, without committing."""
 
     transaction = Transaction(member_id=member_id, amount=total_amount, status=Transaction.Status.pending)
 
@@ -143,6 +142,13 @@ def commit_transaction_to_db(member_id: int, total_amount: Decimal, contents: Li
         )
 
     return transaction
+
+
+@nested_atomic
+def commit_transaction_to_db(member_id: int, total_amount: Decimal, contents: List[TransactionContent]) -> Transaction:
+    """Save as new transaction with transaction content in db and return it transaction."""
+
+    return add_transaction_to_db(member_id, total_amount, contents)
 
 
 def commit_fail_transaction(transaction: Transaction) -> None:
@@ -357,8 +363,8 @@ def ship_labaccess_orders(
             )
 
 
-@nested_atomic
-def payment_success(transaction: Transaction) -> None:
+def complete_paid_transaction(transaction: Transaction) -> None:
+    """Complete a transaction whose payment is confirmed and ship its orders, without committing."""
     complete_transaction(transaction)
 
     member: Member = transaction.member
@@ -367,6 +373,11 @@ def payment_success(transaction: Transaction) -> None:
         activate_member(transaction.member)
 
     ship_orders(ship_add_labaccess=LABACCESS_SHIPS_IMMEDIATELY_ON_PURCHASE, transaction_filter=transaction)
+
+
+@nested_atomic
+def payment_success(transaction: Transaction) -> None:
+    complete_paid_transaction(transaction)
 
 
 def refuse_gift_packages(cart: List[CartItem]) -> None:
