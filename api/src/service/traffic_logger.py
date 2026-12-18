@@ -14,6 +14,19 @@ def byte_decode(data: bytes) -> str:
 
 LOGGING_ENABLED = False
 
+# The gift code routes get the code in the request body, and anyone who has a code can redeem it, so neither the body
+# nor the query string of these requests is recorded.
+SECRET_REQUEST_PATHS = ("/webshop/gift_code/lookup", "/webshop/member/current/gift_code/redeem")
+NOT_LOGGED = "<not logged>"
+
+
+def has_secret_in_request(path: str) -> bool:
+    """
+    Whether the request is to one of the secret paths. Repeated and trailing slashes are ignored, because the router
+    redirects such a request to the real path and the client then sends the same body there.
+    """
+    return "/" + "/".join(part for part in path.split("/") if part) in SECRET_REQUEST_PATHS
+
 
 class TrafficLogger:
     LOG_LIMIT = 64 * 1024
@@ -39,12 +52,13 @@ class TrafficLogger:
 
     def commit(self, session_request: FlaskRequest, session_response: FlaskResponse) -> None:
         method = session_request.method
+        secret_request = has_secret_in_request(session_request.path)
         session_request_data = {
             "date": self.create_time,
             "method": method,
             "url": session_request.path,
             "headers": dict(session_request.headers),
-            "query": session_request.args,
+            "query": NOT_LOGGED if secret_request else session_request.args,
         }
         session_response_data = {
             "date": datetime.now(timezone.utc).replace(tzinfo=None).isoformat() + "Z",
@@ -63,7 +77,9 @@ class TrafficLogger:
             session_response_data["data"] = data
 
         if method != "GET":
-            if (session_request.content_length or 0) > self.LOG_LIMIT:
+            if secret_request:
+                data = NOT_LOGGED
+            elif (session_request.content_length or 0) > self.LOG_LIMIT:
                 data = "<content too large for logging>"
             else:
                 data = session_request.get_data(as_text=True)
