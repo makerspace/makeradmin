@@ -14,13 +14,13 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Iterator, Optional
+from typing import Any, Iterator, Optional
 from zoneinfo import ZoneInfo
 
 from membership.membership import get_membership_summary
 from membership.models import Member
 from multiaccessy.invite import ensure_accessy_labaccess
-from service.db import db_session, db_session_factory, nested_atomic
+from service.db import db_session, db_session_factory, has_flushed_changes, nested_atomic
 from service.error import GENERIC_500_ERROR_MESSAGE, BadRequest, InternalServerError, NotFound
 from service.logging import logger
 from sqlalchemy import select
@@ -227,6 +227,20 @@ def find_gift_code(code: str, lock: bool = False) -> Optional[GiftCode]:
     return gift_code
 
 
+def gift_package(product: Product) -> dict[str, Any]:
+    """What a package product gives, in the form the routes return it."""
+    actions = (
+        db_session.query(ProductAction)
+        .filter(ProductAction.product_id == product.id, ProductAction.deleted_at.is_(None))
+        .order_by(ProductAction.id)
+    )
+    return {
+        "product_id": product.id,
+        "name": product.name,
+        "gives": [{"action": action.action_type, "value": action.value} for action in actions],
+    }
+
+
 def refusal_for(
     gift_code: GiftCode, product: Product, member: Optional[Member], today: date, lock_actions: bool = False
 ) -> Optional[GiftCodeRefusal]:
@@ -282,15 +296,18 @@ def redeem_gift_code(code: str, member_id: int, ip_address: str) -> GiftCode:
     GiftCodeRateLimited. Everything is committed together or not at all. Door access is updated after the commit,
     so a rollback cannot leave a grant behind in Accessy.
 
-    The caller's session must have no pending changes, and the caller must not hold uncommitted writes made with
-    plain SQL either: the transaction the caller has open is committed first, and this function cannot see those.
-    Pending changes in the session raise RuntimeError before anything reaches the database, so that a flush of them
-    cannot fail with an error that carries a gift code. The transaction is ended because MySQL gives a transaction the
-    data as it was when the transaction first read, and a request has usually read something by now. Without a new
+    The caller's session must have no pending changes and nothing flushed, and the caller must not hold uncommitted
+    writes made with plain SQL either, because the transaction the caller has open is committed first and a refused
+    redemption would save those writes. Pending or flushed changes in the session raise RuntimeError before anything is
+    committed, so that a flush of them cannot fail with an error that carries a gift code. Writes made with plain SQL
+    cannot be seen, so the caller has to make sure of that. The transaction is ended because MySQL gives a transaction
+    the data as it was when the transaction first read, and a request has usually read something by now. Without a new
     transaction, a redemption that waited for another one by the same member would not see the days that one added.
     """
     if db_session.new or db_session.dirty or db_session.deleted:
         raise RuntimeError("redeem_gift_code needs a session without pending changes")
+    if has_flushed_changes(db_session):
+        raise RuntimeError("redeem_gift_code needs a session without flushed changes")
     db_session.commit()
 
     with failed_attempt_guard(member_id, ip_address):

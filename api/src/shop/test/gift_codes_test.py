@@ -1013,6 +1013,59 @@ class GiftCodePendingChangesTest(GiftCodesTestBase):
         db_session.rollback()
         self.assertEqual(1, db_session.query(ProductAction).filter(ProductAction.product_id == product.id).count())
 
+    def test_a_flushed_change_is_refused_and_not_committed(self) -> None:
+        product = self.create_package()
+        original_name = product.name
+        product.name = "renamed by the caller"
+        db_session.flush()
+        self.assertEqual([], list(db_session.dirty))
+
+        with self.assertRaises(RuntimeError):
+            redeem_gift_code("NOSUCHCODE", self.member.member_id, IP)
+
+        db_session.rollback()
+        self.assertEqual(original_name, db_session.get(Product, product.id).name)
+        self.assertEqual([], self.attempts())
+
+    def test_a_flushed_change_does_not_save_a_redemption_either(self) -> None:
+        product = self.create_package()
+        _, code = self.create_code(product)
+        original_name = product.name
+        product.name = "renamed by the caller"
+        db_session.flush()
+
+        with self.assertRaises(RuntimeError):
+            redeem_gift_code(code, self.member.member_id, IP)
+
+        db_session.rollback()
+        self.assertEqual(original_name, db_session.get(Product, product.id).name)
+        self.assertEqual(0, db_session.query(Transaction).count())
+        self.assertEqual(GiftCode.Status.active, db_session.query(GiftCode).one().status)
+
+    def test_a_flushed_new_row_is_refused(self) -> None:
+        db_session.add(GiftCodeAttempt(member_id=None, ip_address=OTHER_IP, created_at=utc_now()))
+        db_session.flush()
+
+        with self.assertRaises(RuntimeError):
+            redeem_gift_code("NOSUCHCODE", self.member.member_id, IP)
+
+        db_session.rollback()
+        self.assertEqual([], self.attempts())
+
+    def test_a_change_that_was_committed_or_rolled_back_does_not_count(self) -> None:
+        product = self.create_package()
+        _, code = self.create_code(product)
+        product.name = "committed by the caller"
+        db_session.flush()
+        db_session.commit()
+        db_session.get(Product, product.id).name = "rolled back by the caller"
+        db_session.flush()
+        db_session.rollback()
+
+        redeem_gift_code(code, self.member.member_id, IP)
+
+        self.assertEqual("committed by the caller", db_session.get(Product, product.id).name)
+
     def test_a_pending_code_that_duplicates_an_active_code_does_not_put_the_code_in_an_error(self) -> None:
         product = self.create_package()
         _, code = self.create_code(product)

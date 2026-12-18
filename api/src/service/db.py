@@ -1,7 +1,7 @@
 from functools import wraps
 from typing import Any, Callable, TypeVar, Union, cast
 
-from sqlalchemy import create_engine, inspect
+from sqlalchemy import create_engine, event, inspect
 from sqlalchemy.orm import Session, scoped_session, sessionmaker
 
 from service.logging import logger
@@ -30,6 +30,28 @@ class SessionFactoryWrapper:
 db_session_factory = SessionFactoryWrapper()
 
 db_session: Union[Session, scoped_session] = scoped_session(db_session_factory)
+
+
+FLUSHED_KEY = "has_flushed_changes"
+
+
+@event.listens_for(Session, "after_flush")
+def _remember_flush(session: Session, flush_context: Any) -> None:
+    session.info[FLUSHED_KEY] = True
+
+
+@event.listens_for(Session, "after_transaction_end")
+def _forget_flush(session: Session, transaction: Any) -> None:
+    if transaction.parent is None:
+        session.info.pop(FLUSHED_KEY, None)
+
+
+def has_flushed_changes(session: Union[Session, scoped_session]) -> bool:
+    """
+    Whether the session has sent changes to the database in the transaction it has open. Those are saved by a commit,
+    although nothing is pending in the session any more. Changes made with plain SQL are not seen.
+    """
+    return bool(session.info.get(FLUSHED_KEY, False))
 
 
 def shutdown_session(exception=None):
