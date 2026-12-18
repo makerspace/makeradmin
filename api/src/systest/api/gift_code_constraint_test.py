@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from membership.models import Member
 from service.db import db_session
-from shop.models import GiftCode, GiftCodeAttempt, Transaction
+from shop.models import GiftCode, GiftCodeAttempt, Product, Transaction
 from shop.pay import cleanup_pending_members
 from sqlalchemy import delete, insert, select, text, update
 from sqlalchemy.exc import DBAPIError
@@ -345,10 +345,11 @@ class GiftCodeForeignKeyTest(SystestBase):
 
     def test_deleting_the_product_of_a_code_is_still_refused(self) -> None:
         # Only the member and transaction references are cleared. A code without its product would be useless.
+        # The row is deleted directly, because the test helper's delete_product only marks the product as deleted.
         self.create_code("AAAA0005")
 
         with self.assertRaises(DBAPIError) as cm:
-            self.db.delete_product(self.product.id)
+            db_session.execute(delete(Product).where(Product.id == self.product.id))
             db_session.commit()
         db_session.rollback()
 
