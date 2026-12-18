@@ -27,13 +27,13 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from shop.models import (
-    GIFT_CODE_SEPARATORS,
     GiftCode,
     GiftCodeAttempt,
     Product,
     ProductAction,
+    TransactionAction,
     TransactionContent,
-    normalise_gift_code,
+    stored_gift_code,
 )
 from shop.transactions import (
     add_transaction_to_db,
@@ -197,24 +197,12 @@ def failed_attempt_guard(member_id: Optional[int], ip_address: str) -> Iterator[
             release_attempt(attempt_id)
 
 
-def stored_form_of_typed_code(code: str) -> Optional[str]:
-    """
-    The stored form of the typed code, or None when no stored code can look like that. Stored codes only have ASCII
-    letters and digits. That is checked before upper casing, because upper casing turns some other characters into
-    ASCII letters (the long s into S, for example), and then another text could stand for the same code.
-    """
-    compact = GIFT_CODE_SEPARATORS.sub("", code)
-    if not (compact.isascii() and compact.isalnum()):
-        return None
-    return normalise_gift_code(compact)
-
-
 def find_gift_code(code: str, lock: bool = False) -> Optional[GiftCode]:
     """
     Find the code that the typed text stands for. With `lock` the row is read again from the database and locked
     until the transaction ends, so that two requests cannot redeem the same code.
     """
-    normalised = stored_form_of_typed_code(code)
+    normalised = stored_gift_code(code)
     if normalised is None:
         return None
     query = db_session.query(GiftCode).filter(GiftCode.code == normalised)
@@ -294,25 +282,36 @@ def redeem_gift_code(code: str, member_id: int, ip_address: str) -> GiftCode:
     GiftCodeRateLimited. Everything is committed together or not at all. Door access is updated after the commit,
     so a rollback cannot leave a grant behind in Accessy.
 
-    The caller's session must have nothing pending: it is committed first. MySQL gives a transaction the data as it was
-    when the transaction first read, and a request has usually read something by now. Without a new transaction,
-    a redemption that waited for another one by the same member would not see the days that one added.
+    The caller's session must have no pending changes, and the caller must not hold uncommitted writes made with
+    plain SQL either: the transaction the caller has open is committed first, and this function cannot see those.
+    Pending changes in the session raise RuntimeError before anything reaches the database, so that a flush of them
+    cannot fail with an error that carries a gift code. The transaction is ended because MySQL gives a transaction the
+    data as it was when the transaction first read, and a request has usually read something by now. Without a new
+    transaction, a redemption that waited for another one by the same member would not see the days that one added.
     """
-    with failed_attempt_guard(member_id, ip_address):
-        db_session.commit()
-        gift_code = _redeem(code, member_id)
+    if db_session.new or db_session.dirty or db_session.deleted:
+        raise RuntimeError("redeem_gift_code needs a session without pending changes")
+    db_session.commit()
 
-    try:
-        ensure_accessy_labaccess(member_id)
-    except Exception as e:
-        # The code is redeemed and the access is in the database, so this must not fail the request. The member
-        # can add themselves later, and the daily sync fixes the rest.
-        logger.warning(f"failed to ensure accessy labaccess after gift code redemption, member {member_id}: {e}")
+    with failed_attempt_guard(member_id, ip_address):
+        gift_code, labaccess_shipped = _redeem(code, member_id)
+
+    if labaccess_shipped:
+        try:
+            ensure_accessy_labaccess(member_id)
+        except Exception as e:
+            # The code is redeemed and the access is in the database, so this must not fail the request. The member
+            # can add themselves later, and the daily sync fixes the rest. Only the type is logged: the text of an
+            # Accessy error can hold the response, with the member's name and phone number.
+            logger.warning(
+                f"failed to ensure accessy labaccess after gift code redemption, member {member_id}: {type(e).__name__}"
+            )
     return gift_code
 
 
 @nested_atomic
-def _redeem(code: str, member_id: int) -> GiftCode:
+def _redeem(code: str, member_id: int) -> tuple[GiftCode, bool]:
+    """Returns the redeemed code and whether the package's lab access was added, which is when Accessy needs updating."""
     # The member row is locked before the code row, always in that order. Two redemptions by the same member then
     # run one after the other, and the second one adds its days after the first one's.
     locked_member_id = db_session.execute(
@@ -347,4 +346,15 @@ def _redeem(code: str, member_id: int) -> GiftCode:
     db_session.flush()
 
     complete_paid_transaction(transaction, skip_ensure_accessy=True)
-    return gift_code
+    labaccess_shipped = (
+        db_session.query(TransactionAction.id)
+        .join(TransactionContent, TransactionAction.content_id == TransactionContent.id)
+        .filter(
+            TransactionContent.transaction_id == transaction.id,
+            TransactionAction.action_type == ProductAction.ADD_LABACCESS_DAYS,
+            TransactionAction.status == TransactionAction.Status.completed,
+        )
+        .first()
+        is not None
+    )
+    return gift_code, labaccess_shipped

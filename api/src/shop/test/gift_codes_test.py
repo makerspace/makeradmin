@@ -967,6 +967,99 @@ class GiftCodeFreshStateTest(GiftCodesTestBase):
         self.assertEqual(GiftCodeRefusal.cancelled, raised.exception.reason)
 
 
+class GiftCodePendingChangesTest(GiftCodesTestBase):
+    """Redeeming ends the caller's transaction, so it refuses to start while the session has changes of its own."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.member = self.create_member_with_base_membership()
+        db_session.commit()
+
+    def test_a_changed_row_is_refused_and_not_committed(self) -> None:
+        product = self.create_package()
+        original_name = product.name
+        product.name = "renamed by the caller"
+
+        with self.assertRaises(RuntimeError):
+            redeem_gift_code("NOSUCHCODE", self.member.member_id, IP)
+
+        self.assertIn(product, db_session.dirty)
+        db_session.rollback()
+        self.assertEqual(original_name, db_session.get(Product, product.id).name)
+        self.assertEqual([], self.attempts())
+
+    def test_a_new_row_is_refused_and_not_committed(self) -> None:
+        _, code = self.create_code(self.create_package())
+        added = GiftCodeAttempt(member_id=None, ip_address=OTHER_IP, created_at=utc_now())
+        db_session.add(added)
+
+        with self.assertRaises(RuntimeError):
+            redeem_gift_code(code, self.member.member_id, IP)
+
+        self.assertIn(added, db_session.new)
+        db_session.rollback()
+        self.assertEqual([], self.attempts())
+        self.assertEqual(0, db_session.query(Transaction).count())
+
+    def test_a_deleted_row_is_refused_and_not_committed(self) -> None:
+        product = self.create_package()
+        action = db_session.query(ProductAction).filter(ProductAction.product_id == product.id).one()
+        db_session.delete(action)
+
+        with self.assertRaises(RuntimeError):
+            redeem_gift_code("NOSUCHCODE", self.member.member_id, IP)
+
+        self.assertIn(action, db_session.deleted)
+        db_session.rollback()
+        self.assertEqual(1, db_session.query(ProductAction).filter(ProductAction.product_id == product.id).count())
+
+    def test_a_pending_code_that_duplicates_an_active_code_does_not_put_the_code_in_an_error(self) -> None:
+        product = self.create_package()
+        _, code = self.create_code(product)
+        db_session.add(
+            GiftCode(
+                code=code,
+                product_id=product.id,
+                source=GiftCode.Source.admin,
+                valid_until=TODAY,
+                price_paid=Decimal("0"),
+            )
+        )
+
+        with self.assertRaises(Exception) as raised:
+            redeem_gift_code(code, self.member.member_id, IP)
+
+        self.assertIsInstance(raised.exception, RuntimeError)
+        for text_with_error in (str(raised.exception), repr(raised.exception)):
+            self.assertNotIn(code, text_with_error)
+        self.assertEqual([], self.attempts())
+
+    def test_a_refused_call_does_not_use_up_an_attempt(self) -> None:
+        product = self.create_package()
+        product.name = "renamed by the caller"
+
+        with self.assertRaises(RuntimeError):
+            redeem_gift_code("NOSUCHCODE", self.member.member_id, IP)
+        db_session.rollback()
+
+        with self.assertRaises(GiftCodeNotFound):
+            redeem_gift_code("NOSUCHCODE", self.member.member_id, IP)
+        self.assertEqual(1, len(self.attempts()))
+
+    def test_lookup_leaves_the_pending_changes_alone(self) -> None:
+        product = self.create_package()
+        _, code = self.create_code(product)
+        product.name = "renamed by the caller"
+
+        lookup_gift_code(code, self.member.member_id, IP)
+        with self.assertRaises(GiftCodeNotFound):
+            lookup_gift_code("NOSUCHCODE", self.member.member_id, IP)
+
+        self.assertIn(product, db_session.dirty)
+        db_session.rollback()
+        self.assertNotEqual("renamed by the caller", db_session.get(Product, product.id).name)
+
+
 class GiftCodeDatabaseErrorTest(GiftCodesTestBase):
     """A database error carries the query's parameters, and the code is one of them."""
 
@@ -1087,3 +1180,45 @@ class GiftCodeAccessyTest(GiftCodesTestBase):
             redeem_gift_code(code, member.member_id, IP)
 
         self.sync.assert_not_called()
+
+    def test_accessy_is_not_updated_when_the_package_gives_no_lab_access(self) -> None:
+        _, code = self.create_code(self.create_package(labaccess_days=None, membership_days=365))
+        member = self.create_member_with_base_membership(labaccess_agreement_at=utc_now())
+
+        with patch("shop.gift_codes.ensure_accessy_labaccess") as ensure_accessy_labaccess:
+            redeem_gift_code(code, member.member_id, IP)
+
+        ensure_accessy_labaccess.assert_not_called()
+
+    def test_accessy_is_not_updated_while_the_lab_access_waits_for_the_agreement(self) -> None:
+        _, code = self.create_code(self.create_package(labaccess_days=60))
+        member = self.create_member_with_base_membership(labaccess_agreement_at=None)
+
+        with patch("shop.gift_codes.ensure_accessy_labaccess") as ensure_accessy_labaccess:
+            redeem_gift_code(code, member.member_id, IP)
+
+        ensure_accessy_labaccess.assert_not_called()
+        self.assertEqual(
+            0, db_session.query(Span).filter(Span.member_id == member.member_id, Span.type == Span.LABACCESS).count()
+        )
+
+    def test_accessy_is_updated_for_a_package_with_both_membership_and_lab_access(self) -> None:
+        _, code = self.create_code(self.create_package(labaccess_days=60, membership_days=365))
+        member = self.db.create_member(labaccess_agreement_at=utc_now())
+
+        with patch("shop.gift_codes.ensure_accessy_labaccess") as ensure_accessy_labaccess:
+            redeem_gift_code(code, member.member_id, IP)
+
+        ensure_accessy_labaccess.assert_called_once_with(member.member_id)
+
+    def test_the_warning_when_accessy_fails_has_the_error_type_and_not_its_text(self) -> None:
+        self.sync.side_effect = RuntimeError("response with name Bea Buyer and phone 0701234567")
+
+        with self.assertLogs("makeradmin", level="WARNING") as logs:
+            self.redeem_new_code()
+
+        warnings = "\n".join(logs.output)
+        self.assertIn("failed to ensure accessy labaccess", warnings)
+        self.assertIn("RuntimeError", warnings)
+        self.assertNotIn("Bea Buyer", warnings)
+        self.assertNotIn("0701234567", warnings)
