@@ -151,6 +151,45 @@ class GiftCodeTest(FlaskTestBase):
         self.assertEqual("GIFTAB12CD34", normalise_gift_code("GIFT-AB12-CD34"))
         self.assertEqual("AB12CD34", normalise_gift_code("ab12-cd34"))
 
+    def test_characters_other_than_ascii_letters_and_digits_are_refused(self) -> None:
+        # The upper case form of the long s and the dotless i is an ASCII letter, so they must be refused before that.
+        for name, typed in {
+            "accented capital": "GIFTÅ12",
+            "accented lower case": "giftå12",
+            "long s": "GIFT\u017f12",
+            "dotless i": "g\u0131ft12",
+            "full width letters": "\uff27\uff29\uff26\uff34\uff11\uff12",
+            "arabic-indic digit": "GIFT\u066312",
+            "underscore": "GIFT_12",
+            "dot": "GIFT.12",
+            "zero width space": "GIFT\u200b12",
+            "emoji": "GIFT12\U0001f381",
+        }.items():
+            with self.subTest(name):
+                with self.assertRaises(ValueError) as raised:
+                    GiftCode(code=typed)
+                self.assertNotIn(typed, str(raised.exception))
+                self.assertNotIn(typed.upper(), str(raised.exception))
+
+    def test_assigning_a_code_with_other_characters_is_refused_and_keeps_the_old_code(self) -> None:
+        gift_code = self.add_code("GIFT-KEEP-0001")
+
+        with self.assertRaises(ValueError):
+            gift_code.code = "GIFTKEEP\u017f002"
+
+        self.assertEqual("GIFTKEEP0001", gift_code.code)
+
+    def test_ascii_letters_digits_and_separators_are_accepted(self) -> None:
+        longest = "Z" * 16 + "9" * 16
+        for typed, expected in {
+            "0123456789": "0123456789",
+            "gift\u20102027\u2212ab": "GIFT2027AB",
+            longest.lower(): longest,
+            " g i-f t ": "GIFT",
+        }.items():
+            with self.subTest(typed=typed):
+                self.assertEqual(expected, GiftCode(code=typed).code)
+
     def test_code_without_characters_is_refused(self) -> None:
         for typed in ("", " ", "- -"):
             with self.subTest(typed=typed):

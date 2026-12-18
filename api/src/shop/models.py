@@ -320,13 +320,26 @@ def normalise_gift_code(code: str) -> str:
     return GIFT_CODE_SEPARATORS.sub("", code).upper()
 
 
+def stored_gift_code(code: str) -> Optional[str]:
+    """
+    The stored form of the code, or None when no stored code can have that form. Stored codes only have ASCII letters
+    and digits besides the separators. That is checked before upper casing, because upper casing turns some other
+    characters into ASCII letters (the long s into S, for example), and then another text could stand for the same
+    code.
+    """
+    compact = GIFT_CODE_SEPARATORS.sub("", code)
+    if not (compact.isascii() and compact.isalnum()):
+        return None
+    return normalise_gift_code(compact)
+
+
 class GiftCode(Base):
     """
     A code that gives a package product when a member redeems it.
 
-    `code` is always stored in the form `normalise_gift_code` returns, so `GIFT-AB12-CD34` is stored as
-    `GIFTAB12CD34`. Whether a code has expired is not stored: it follows from `valid_until`, which is the last day the
-    code can be redeemed.
+    `code` is always stored in the form `stored_gift_code` returns, so `GIFT-AB12-CD34` is stored as
+    `GIFTAB12CD34`. Anything but ASCII letters and digits besides the separators is refused. Whether a code has
+    expired is not stored: it follows from `valid_until`, which is the last day the code can be redeemed.
     """
 
     __tablename__ = "webshop_gift_codes"
@@ -371,9 +384,12 @@ class GiftCode(Base):
 
     @validates("code")
     def validate_code(self, key: Any, value: str) -> str:
-        code = normalise_gift_code(value)
-        if not code:
+        # The messages do not repeat the value, because anyone who has a code can redeem it.
+        if not GIFT_CODE_SEPARATORS.sub("", value):
             raise ValueError("gift code is empty")
+        code = stored_gift_code(value)
+        if code is None:
+            raise ValueError("gift code has characters other than ASCII letters and digits")
         return code
 
     def __repr__(self) -> str:
