@@ -304,7 +304,7 @@ class ApiShopTestMixin(ShopTestMixin):
         self.member = self.api.create_member(unhashed_password=DEFAULT_PASSWORD)
         self.member_id = self.member["member_id"]
         self.test_start_timestamp = str(int(time.time()))
-        self.token = self.factory.login_member()
+        self.token = self.api.login_member()
 
     def trigger_stripe_source_event(self, source_id, expected_event_count=1):
         """Make server fetch events and filter it on source and type, do this until one event was processed."""
