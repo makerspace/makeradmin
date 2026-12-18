@@ -248,6 +248,8 @@ class GiftCodesMysqlTest(SystestBase):
         )
 
     def test_failed_attempts_at_the_same_moment_all_get_an_answer(self) -> None:
+        # The attempts are inserted and old ones deleted in the same table, which can deadlock under REPEATABLE READ.
+        self.use_repeatable_read()
         results = self.run_in_threads(
             [lambda: lookup_gift_code(f"NOSUCH{uuid4().hex[:8].upper()}", None, self.ip_address) for _ in range(8)]
         )
@@ -344,7 +346,40 @@ class GiftCodesMysqlTest(SystestBase):
         self.assertEqual([60, 60], [(span.enddate - span.startdate).days for span in spans])
         self.assertEqual(spans[0].enddate, spans[1].startdate)
 
-    def test_an_admin_cannot_change_the_package_between_the_check_and_the_order(self) -> None:
+    def redeem_while_admin_edits_the_package(self, code: str, member_id: int, edit_sql: str, edit_args: dict) -> bool:
+        """
+        Redeem the code with REPEATABLE READ, as production does. After the check and before the order is made, an
+        admin edits the package's actions in another session, which gives up after a second. Returns whether the
+        edit had to give up, that is, whether the redemption held the package until it was done. The connection of
+        the edit keeps its short lock wait, and goes away when the test ends and the engine is disposed.
+        """
+        self.use_repeatable_read()
+        add_transaction_to_db = shop.gift_codes.add_transaction_to_db
+        ip_address = self.ip_address
+        edit_gave_up = threading.Event()
+
+        def edit_package() -> None:
+            try:
+                db_session.execute(text("SET SESSION innodb_lock_wait_timeout = 1"))
+                db_session.execute(text(edit_sql), edit_args)
+                db_session.commit()
+            except OperationalError:
+                edit_gave_up.set()
+            finally:
+                db_session.remove()
+
+        def edit_then_add(*args: Any, **kwargs: Any) -> Any:
+            admin = threading.Thread(target=edit_package)
+            admin.start()
+            admin.join(timeout=10)
+            return add_transaction_to_db(*args, **kwargs)
+
+        with patch("shop.gift_codes.add_transaction_to_db", edit_then_add):
+            (result,) = self.run_in_threads([lambda: redeem_gift_code(code, member_id, ip_address)])
+        self.assertIsInstance(result, (GiftCode, GiftCodeRefused), msg=type(result).__name__)
+        return edit_gave_up.is_set()
+
+    def test_an_admin_cannot_remove_a_package_action_between_the_check_and_the_order(self) -> None:
         self.db.create_product_action(
             product_id=self.product.id, action_type=ProductAction.ADD_MEMBERSHIP_DAYS, value=365
         )
@@ -352,48 +387,58 @@ class GiftCodesMysqlTest(SystestBase):
         code = f"GIFT{uuid4().hex[:16].upper()}"
         self.create_code(code)
         member = self.db.create_member(labaccess_agreement_at=utc_now())
-        self.addCleanup(lambda: db_session.get_bind().dispose())
-        add_transaction_to_db = shop.gift_codes.add_transaction_to_db
+        member_id = member.member_id
         product_id = self.product.id
-
-        def remove_membership_days() -> None:
-            try:
-                db_session.execute(text("SET SESSION innodb_lock_wait_timeout = 1"))
-                db_session.execute(
-                    text(
-                        "UPDATE webshop_product_actions SET deleted_at = NOW()"
-                        " WHERE product_id = :product_id AND action_type = :action_type"
-                    ),
-                    {"product_id": product_id, "action_type": ProductAction.ADD_MEMBERSHIP_DAYS},
-                )
-                db_session.commit()
-            except OperationalError:
-                # The redemption holds a lock on the package's actions, so the edit has to wait, and gives up.
-                pass
-            finally:
-                db_session.remove()
-
-        def edit_then_add(*args: Any, **kwargs: Any) -> Any:
-            # The package is eligible without a base membership because of its membership days. An admin removes them
-            # now, after the check. Either the edit waits for the redemption, or the order sees the edit.
-            admin = threading.Thread(target=remove_membership_days)
-            admin.start()
-            admin.join(timeout=10)
-            return add_transaction_to_db(*args, **kwargs)
-
-        try:
-            with patch("shop.gift_codes.add_transaction_to_db", edit_then_add):
-                try:
-                    redeem_gift_code(code, member.member_id, self.ip_address)
-                except GiftCodeRefused:
-                    pass
-        finally:
-            db_session.execute(
+        self.addCleanup(
+            lambda: db_session.execute(
                 text("UPDATE webshop_product_actions SET deleted_at = NULL WHERE product_id = :id"), {"id": product_id}
             )
-            db_session.commit()
+        )
 
-        db_session.expire_all()
-        span_types = {span.type for span in db_session.query(Span).filter(Span.member_id == member.member_id).all()}
+        # The package is eligible without a base membership because of its membership days. An admin removes them
+        # after the check. Either the edit waits for the redemption, or the order sees the edit.
+        edit_gave_up = self.redeem_while_admin_edits_the_package(
+            code,
+            member_id,
+            "UPDATE webshop_product_actions SET deleted_at = NOW() WHERE product_id = :product_id AND action_type = :action_type",
+            {"product_id": product_id, "action_type": ProductAction.ADD_MEMBERSHIP_DAYS},
+        )
+
+        self.assertTrue(edit_gave_up)
+        db_session.rollback()
+        span_types = {span.type for span in db_session.query(Span).filter(Span.member_id == member_id).all()}
         # Lab access on its own, for a member without a base membership, is what the check is there to prevent.
+        self.assertNotEqual({Span.LABACCESS}, span_types)
+
+    def test_an_admin_cannot_add_lab_access_to_an_empty_package_between_the_check_and_the_order(self) -> None:
+        package = self.db.create_product(
+            category_id=self.category.id, show=False, product_metadata={"gift_package": f"test-{uuid4()}"}
+        )
+        db_session.commit()
+        package_id = package.id
+        code = f"GIFT{uuid4().hex[:16].upper()}"
+        self.create_code(code, product_id=package_id)
+        member = self.db.create_member(labaccess_agreement_at=utc_now())
+        member_id = member.member_id
+
+        def clean_up() -> None:
+            db_session.rollback()
+            db_session.execute(text("DELETE FROM webshop_gift_codes WHERE product_id = :id"), {"id": package_id})
+            db_session.execute(text("DELETE FROM webshop_product_actions WHERE product_id = :id"), {"id": package_id})
+            self.db.delete_product(package_id)
+
+        self.addCleanup(clean_up)
+
+        # A package without lab access does not need a base membership. An admin adds lab access after the check, which
+        # would give this member lab access on its own. The gap that the check read has to stop the insert.
+        edit_gave_up = self.redeem_while_admin_edits_the_package(
+            code,
+            member_id,
+            "INSERT INTO webshop_product_actions (product_id, action_type, value) VALUES (:product_id, :action_type, 60)",
+            {"product_id": package_id, "action_type": ProductAction.ADD_LABACCESS_DAYS},
+        )
+
+        self.assertTrue(edit_gave_up)
+        db_session.rollback()
+        span_types = {span.type for span in db_session.query(Span).filter(Span.member_id == member_id).all()}
         self.assertNotEqual({Span.LABACCESS}, span_types)
