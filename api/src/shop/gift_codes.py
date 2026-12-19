@@ -23,7 +23,7 @@ from multiaccessy.invite import ensure_accessy_labaccess
 from service.db import db_session, db_session_factory, has_flushed_changes, nested_atomic
 from service.error import GENERIC_500_ERROR_MESSAGE, BadRequest, InternalServerError, NotFound
 from service.logging import logger
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from shop.models import (
@@ -296,19 +296,31 @@ def refusal_for(
     return None
 
 
+def is_removed(member: Member) -> bool:
+    """
+    A member with `deleted_at` set is either removed or still signing up. A member who is signing up has
+    `pending_activation` set and is activated by their first order, which can be a gift code. Only a member that is
+    not signing up counts as removed.
+    """
+    return member.deleted_at is not None and not member.pending_activation
+
+
 def lookup_gift_code(code: str, member_id: Optional[int], ip_address: str) -> GiftCodeLookup:
     """
     Tell what a code gives and whether it can be redeemed by the member (anyone when not logged in). A code that does
     not exist counts as a failed attempt.
     """
-    with failed_attempt_guard(member_id, ip_address):
+    member = db_session.get(Member, member_id) if member_id is not None else None
+    if member is not None and is_removed(member):
+        # A removed member can still hold a valid token. It is looked up, and counted, like a visitor.
+        member = None
+    with failed_attempt_guard(member.member_id if member is not None else None, ip_address):
         gift_code = find_gift_code(code)
         if gift_code is None:
             raise GiftCodeNotFound()
 
         product = db_session.get(Product, gift_code.product_id)
         assert product is not None
-        member = db_session.get(Member, member_id) if member_id is not None else None
         return GiftCodeLookup(product=product, refusal=refusal_for(gift_code, product, member, stockholm_today()))
 
 
@@ -352,9 +364,13 @@ def redeem_gift_code(code: str, member_id: int, ip_address: str) -> GiftCode:
 def _redeem(code: str, member_id: int) -> tuple[GiftCode, bool]:
     """Returns the redeemed code and whether the package's lab access was added, which is when Accessy needs updating."""
     # The member row is locked before the code row, always in that order. Two redemptions by the same member then
-    # run one after the other, and the second one adds its days after the first one's.
+    # run one after the other, and the second one adds its days after the first one's. A removed member can still hold
+    # a valid token, and is refused like a member that does not exist. A member who is signing up has `deleted_at` set
+    # too, and is let through: the order activates them.
     locked_member_id = db_session.execute(
-        select(Member.member_id).where(Member.member_id == member_id).with_for_update()
+        select(Member.member_id)
+        .where(Member.member_id == member_id, or_(Member.deleted_at.is_(None), Member.pending_activation.is_(True)))
+        .with_for_update()
     ).scalar_one_or_none()
     if locked_member_id is None:
         raise NotFound(message=f"Could not find member with id {member_id}.")
