@@ -10,12 +10,13 @@ from uuid import uuid4
 import core.models
 import membership.models
 import messages.models
+import settings.models
 import shop.gift_codes
 import shop.models
 from membership.models import Span
 from messages.models import Message
 from service.db import db_session
-from service.error import InternalServerError, log
+from service.error import InternalServerError, NotFound, log
 from shop.gift_codes import (
     FAILED_ATTEMPT_RETENTION,
     FAILED_ATTEMPT_WINDOW,
@@ -57,7 +58,7 @@ def utc_now() -> datetime:
 
 
 class GiftCodesTestBase(FlaskTestBase):
-    models = [membership.models, messages.models, shop.models, core.models]
+    models = [membership.models, messages.models, shop.models, core.models, settings.models]
 
     def setUp(self) -> None:
         super().setUp()
@@ -294,6 +295,49 @@ class GiftCodeLookupTest(GiftCodesTestBase):
 
         self.assertEqual(GiftCodeRefusal.base_membership_required, result.refusal)
         self.assertFalse(result.can_redeem)
+
+    def test_deleted_member_is_looked_up_like_a_visitor(self) -> None:
+        _, code = self.create_code(self.create_package(labaccess_days=60))
+        member = self.db.create_member()
+        member.deleted_at = utc_now()
+        db_session.commit()
+
+        result = lookup_gift_code(code, member.member_id, IP)
+
+        # A member without base membership is refused, so this shows that the deleted member is not checked.
+        self.assertTrue(result.can_redeem)
+        self.assertIsNone(result.refusal)
+
+    def test_failed_lookup_by_a_deleted_member_is_counted_by_ip_address_only(self) -> None:
+        member = self.db.create_member()
+        member.deleted_at = utc_now()
+        db_session.commit()
+
+        with self.assertRaises(GiftCodeNotFound):
+            lookup_gift_code("GIFT" + uuid4().hex[:12].upper(), member.member_id, IP)
+
+        self.assertEqual([None], [attempt.member_id for attempt in self.attempts()])
+        self.assertEqual([normalise_ip_address(IP)], [attempt.ip_address for attempt in self.attempts()])
+
+    def test_failed_lookup_by_a_member_who_is_signing_up_is_counted_against_the_member(self) -> None:
+        member = self.db.create_member(pending_activation=True)
+        member.deleted_at = utc_now()
+        db_session.commit()
+
+        with self.assertRaises(GiftCodeNotFound):
+            lookup_gift_code("GIFT" + uuid4().hex[:12].upper(), member.member_id, IP)
+
+        self.assertEqual([member.member_id], [attempt.member_id for attempt in self.attempts()])
+
+    def test_member_who_is_signing_up_is_checked_for_base_membership_in_a_lookup(self) -> None:
+        _, code = self.create_code(self.create_package(labaccess_days=60))
+        member = self.db.create_member(pending_activation=True)
+        member.deleted_at = utc_now()
+        db_session.commit()
+
+        result = lookup_gift_code(code, member.member_id, IP)
+
+        self.assertEqual(GiftCodeRefusal.base_membership_required, result.refusal)
 
     def test_access_only_package_is_not_refused_for_member_with_base_membership(self) -> None:
         _, code = self.create_code(self.create_package(labaccess_days=60))
@@ -603,6 +647,67 @@ class GiftCodeRedeemTest(GiftCodesTestBase):
         self.assertIsNone(gift_code.redeemed_transaction_id)
         self.assertEqual(0, db_session.query(Transaction).count())
         self.assertEqual([], self.attempts())
+
+    def test_deleted_member_is_refused_like_a_missing_member_and_the_code_stays_active(self) -> None:
+        gift_code, code = self.create_code(self.create_package())
+        member = self.create_member_with_base_membership(labaccess_agreement_at=utc_now())
+        member.deleted_at = utc_now()
+        db_session.commit()
+        spans_before = db_session.query(Span).filter(Span.member_id == member.member_id).count()
+
+        with self.assertRaises(NotFound):
+            redeem_gift_code(code, member.member_id, IP)
+
+        db_session.refresh(gift_code)
+        self.assertEqual(GiftCode.Status.active, gift_code.status)
+        self.assertIsNone(gift_code.redeemed_by_member_id)
+        self.assertIsNone(gift_code.redeemed_transaction_id)
+        self.assertEqual(0, db_session.query(Transaction).count())
+        self.assertEqual(spans_before, db_session.query(Span).filter(Span.member_id == member.member_id).count())
+        self.assertEqual([], self.attempts())
+
+        # The member is not blocked for good: once the member is back, the same code works.
+        member.deleted_at = None
+        db_session.commit()
+        redeem_gift_code(code, member.member_id, IP)
+        db_session.refresh(gift_code)
+        self.assertEqual(GiftCode.Status.redeemed, gift_code.status)
+
+    def test_member_who_is_signing_up_redeems_a_starter_code_and_is_activated(self) -> None:
+        # register() creates the member like this and logs them in before the first order.
+        gift_code, code = self.create_code(self.create_package(labaccess_days=60, membership_days=365))
+        member = self.db.create_member(pending_activation=True, labaccess_agreement_at=utc_now())
+        member.deleted_at = utc_now()
+        db_session.commit()
+
+        redeem_gift_code(code, member.member_id, IP)
+
+        db_session.refresh(gift_code)
+        db_session.refresh(member)
+        self.assertEqual(GiftCode.Status.redeemed, gift_code.status)
+        self.assertEqual(member.member_id, gift_code.redeemed_by_member_id)
+        self.assertIsNone(member.deleted_at)
+        self.assertFalse(member.pending_activation)
+        span_types = {
+            span.type
+            for span in db_session.query(Span).filter(Span.member_id == member.member_id, Span.deleted_at.is_(None))
+        }
+        self.assertEqual({Span.MEMBERSHIP, Span.LABACCESS}, span_types)
+
+    def test_member_who_is_signing_up_is_refused_an_access_only_code(self) -> None:
+        gift_code, code = self.create_code(self.create_package(labaccess_days=60))
+        member = self.db.create_member(pending_activation=True, labaccess_agreement_at=utc_now())
+        member.deleted_at = utc_now()
+        db_session.commit()
+
+        with self.assertRaises(GiftCodeRefused):
+            redeem_gift_code(code, member.member_id, IP)
+
+        db_session.refresh(gift_code)
+        db_session.refresh(member)
+        self.assertEqual(GiftCode.Status.active, gift_code.status)
+        self.assertTrue(member.pending_activation)
+        self.assertIsNotNone(member.deleted_at)
 
     def test_base_membership_that_starts_tomorrow_does_not_give_access_today(self) -> None:
         gift_code, code = self.create_code(self.create_package(labaccess_days=60))
