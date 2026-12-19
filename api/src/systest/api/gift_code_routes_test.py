@@ -1061,6 +1061,30 @@ class GiftCodeRoutesTrafficLogTest(GiftCodeRoutesBase):
                 self.assertEqual("<not logged>", json.loads(written)["request"]["data"])
                 self.assertNotIn(code, written)
 
+    def test_nothing_of_the_code_is_logged_from_the_response_to_a_redirected_request(self) -> None:
+        code = self.create_code()
+        for path in ("/webshop//gift_code/lookup", "/webshop/member/current//gift_code/redeem"):
+            with self.subTest(path=path):
+                response, written = self.logged("POST", f"{path}?code={code}", json={"code": code})
+
+                self.assertEqual(308, response.status_code)
+                self.assertIn(code, response.headers["Location"])
+                entry = json.loads(written)
+                self.assertNotIn(code, written)
+                self.assertEqual("<not logged>", entry["response"]["headers"]["Location"])
+                self.assertEqual(308, entry["response"]["status"])
+
+    def test_the_response_to_a_gift_code_request_is_not_logged(self) -> None:
+        code = self.create_code()
+
+        response, written = self.logged("GET", f"{LOOKUP}?code={code}")
+
+        self.assertEqual(405, response.status_code)
+        entry = json.loads(written)
+        self.assertEqual("<not logged>", entry["response"]["data"])
+        self.assertEqual(405, entry["response"]["status"])
+        self.assertNotIn(code, written)
+
     def test_other_requests_are_still_logged(self) -> None:
         marker = uuid4().hex
 
