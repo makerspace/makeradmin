@@ -45,6 +45,17 @@
         "description": "Here you can find all online courses that $t(brand:makerspace_name) provides.     Most courses are held physically and will instead be announced in our Slack group #events.     But some have a digital variant that you can find here, and take whenever you want.",
         "title": "Courses"
     },
+    "gift_codes": {
+        "refusal": {
+            "base_membership_required": "This gift code gives Makerspace access, which needs a base membership. Get a base membership first, then enter the code again.",
+            "cancelled": "This gift code has been cancelled.",
+            "expired": "This gift code has expired.",
+            "not_found": "We could not find that gift code. Check the code and try again.",
+            "rate_limited": "Too many codes that were not found. Wait a while and try again.",
+            "redeemed": "This gift code has already been used.",
+            "required": "Enter a gift code."
+        }
+    },
     "history": {
         "receipt": "Receipt",
         "receipt_has_been_sent": "A receipt has also been sent via email.",

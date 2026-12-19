@@ -1,0 +1,11 @@
+{
+    refusal: {
+        required: "Enter a gift code.",
+        not_found: "We could not find that gift code. Check the code and try again.",
+        redeemed: "This gift code has already been used.",
+        cancelled: "This gift code has been cancelled.",
+        expired: "This gift code has expired.",
+        base_membership_required: "This gift code gives Makerspace access, which needs a base membership. Get a base membership first, then enter the code again.",
+        rate_limited: "Too many codes that were not found. Wait a while and try again.",
+    },
+}
