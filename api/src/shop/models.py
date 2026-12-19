@@ -314,6 +314,9 @@ class StripePending(Base):
 # word processors replace a typed hyphen with one of them.
 GIFT_CODE_SEPARATORS = re.compile(r"[\s\-\u2010-\u2015\u2212]+")
 
+# The length of the `code` column.
+GIFT_CODE_MAX_LENGTH = 32
+
 
 def normalise_gift_code(code: str) -> str:
     """Return the stored form of a gift code: upper case, without whitespace and hyphens or look-alikes of them."""
@@ -323,12 +326,12 @@ def normalise_gift_code(code: str) -> str:
 def stored_gift_code(code: str) -> Optional[str]:
     """
     The stored form of the code, or None when no stored code can have that form. Stored codes only have ASCII letters
-    and digits besides the separators. That is checked before upper casing, because upper casing turns some other
-    characters into ASCII letters (the long s into S, for example), and then another text could stand for the same
-    code.
+    and digits besides the separators, and fit in the column. The characters are checked before upper casing, because
+    upper casing turns some other characters into ASCII letters (the long s into S, for example), and then another
+    text could stand for the same code.
     """
     compact = GIFT_CODE_SEPARATORS.sub("", code)
-    if not (compact.isascii() and compact.isalnum()):
+    if not (compact.isascii() and compact.isalnum()) or len(compact) > GIFT_CODE_MAX_LENGTH:
         return None
     return normalise_gift_code(compact)
 
@@ -338,13 +341,13 @@ class GiftCode(Base):
     A code that gives a package product when a member redeems it.
 
     `code` is always stored in the form `stored_gift_code` returns, so `GIFT-AB12-CD34` is stored as
-    `GIFTAB12CD34`. Anything but ASCII letters and digits besides the separators is refused. Whether a code has
-    expired is not stored: it follows from `valid_until`, which is the last day the code can be redeemed.
+    `GIFTAB12CD34`. Anything but ASCII letters and digits besides the separators is refused, and so is a code longer
+    than the column. Whether a code has expired is not stored: it follows from `valid_until`, which is the last day the code can be redeemed.
     """
 
     __tablename__ = "webshop_gift_codes"
-    # The migration also has a check constraint on `code` (not empty, no whitespace or hyphens, upper case) that is not
-    # mirrored here: it uses MySQL functions that SQLite, which the unit tests use, cannot evaluate.
+    # The migrations also add a check constraint on `code` (upper case ASCII letters and digits only) that is not
+    # mirrored here: it uses a MySQL function that SQLite, which the unit tests use, cannot evaluate.
 
     class Status(str, enum.Enum):
         active = "active"
@@ -356,7 +359,7 @@ class GiftCode(Base):
         admin = "admin"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, nullable=False, autoincrement=True)
-    code: Mapped[str] = mapped_column(String(32), unique=True, nullable=False)
+    code: Mapped[str] = mapped_column(String(GIFT_CODE_MAX_LENGTH), unique=True, nullable=False)
     product_id: Mapped[int] = mapped_column(Integer, ForeignKey(Product.id), nullable=False)
     status: Mapped[Status] = mapped_column(default=Status.active)
     source: Mapped[Source]
@@ -385,8 +388,11 @@ class GiftCode(Base):
     @validates("code")
     def validate_code(self, key: Any, value: str) -> str:
         # The messages do not repeat the value, because anyone who has a code can redeem it.
-        if not GIFT_CODE_SEPARATORS.sub("", value):
+        compact = GIFT_CODE_SEPARATORS.sub("", value)
+        if not compact:
             raise ValueError("gift code is empty")
+        if len(compact) > GIFT_CODE_MAX_LENGTH:
+            raise ValueError(f"gift code is longer than {GIFT_CODE_MAX_LENGTH} characters")
         code = stored_gift_code(value)
         if code is None:
             raise ValueError("gift code has characters other than ASCII letters and digits")
@@ -404,6 +410,7 @@ class GiftCodeAttempt(Base):
     __table_args__ = (
         Index("gift_code_attempts_member_created_index", "member_id", "created_at"),
         Index("gift_code_attempts_ip_created_index", "ip_address", "created_at"),
+        Index("gift_code_attempts_created_index", "created_at"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, nullable=False, autoincrement=True)

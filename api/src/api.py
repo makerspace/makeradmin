@@ -19,8 +19,14 @@ from service.traffic_logger import traffic_logger_commit, traffic_logger_init
 from services import services
 from shop.stripe_setup import are_stripe_keys_live, are_stripe_keys_set, setup_stripe
 from sqlalchemy.exc import OperationalError
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 app = Flask(__name__, static_folder=None)
+
+# The api is reached through one reverse proxy (nginx-proxy), which appends the address it got the request from to
+# X-Forwarded-For. Trust only that last value: anything earlier in the header was sent by the client. Without the
+# header, request.remote_addr stays the address of the direct caller.
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=0)  # type: ignore[method-assign]
 
 
 flask_cors.CORS(

@@ -14,13 +14,13 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Iterator, Optional
+from typing import Any, Iterator, Optional
 from zoneinfo import ZoneInfo
 
 from membership.membership import get_membership_summary
 from membership.models import Member
 from multiaccessy.invite import ensure_accessy_labaccess
-from service.db import db_session, db_session_factory, nested_atomic
+from service.db import db_session, db_session_factory, has_flushed_changes, nested_atomic
 from service.error import GENERIC_500_ERROR_MESSAGE, BadRequest, InternalServerError, NotFound
 from service.logging import logger
 from sqlalchemy import select
@@ -181,9 +181,12 @@ def delete_old_attempts() -> None:
 def failed_attempt_guard(member_id: Optional[int], ip_address: str) -> Iterator[None]:
     """
     Counts the attempt as a failure when the block raises GiftCodeNotFound, and not otherwise. Raises
-    GiftCodeRateLimited without running the block when the member or the IP address has used up its attempts.
+    GiftCodeRateLimited without running the block when the member or the IP address has used up its attempts. Every
+    request deletes the attempts that are older than the retention, whatever its outcome.
     """
-    attempt_id = reserve_attempt(member_id, normalise_ip_address(ip_address))
+    normalised_ip_address = normalise_ip_address(ip_address)
+    delete_old_attempts()
+    attempt_id = reserve_attempt(member_id, normalised_ip_address)
     missed = False
     try:
         yield
@@ -191,9 +194,7 @@ def failed_attempt_guard(member_id: Optional[int], ip_address: str) -> Iterator[
         missed = True
         raise
     finally:
-        if missed:
-            delete_old_attempts()
-        else:
+        if not missed:
             release_attempt(attempt_id)
 
 
@@ -225,6 +226,41 @@ def find_gift_code(code: str, lock: bool = False) -> Optional[GiftCode]:
     if gift_code is None or gift_code.code != normalised:
         return None
     return gift_code
+
+
+def gift_package(product: Product) -> dict[str, Any]:
+    """What a package product gives now, in the form the routes return it."""
+    actions = (
+        db_session.query(ProductAction)
+        .filter(ProductAction.product_id == product.id, ProductAction.deleted_at.is_(None))
+        .order_by(ProductAction.id)
+    )
+    return {
+        "product_id": product.id,
+        "name": product.name,
+        "gives": [{"action": action.action_type, "value": action.value} for action in actions],
+    }
+
+
+def redeemed_gift_package(gift_code: GiftCode) -> dict[str, Any]:
+    """
+    What the redeemed code's order gave. The actions are the ones copied onto the order, so the answer stays right if
+    an admin changes the package after the redemption.
+    """
+    assert gift_code.redeemed_transaction_id is not None
+    product = db_session.get(Product, gift_code.product_id)
+    assert product is not None
+    actions = (
+        db_session.query(TransactionAction)
+        .join(TransactionContent, TransactionAction.content_id == TransactionContent.id)
+        .filter(TransactionContent.transaction_id == gift_code.redeemed_transaction_id)
+        .order_by(TransactionAction.id)
+    )
+    return {
+        "product_id": product.id,
+        "name": product.name,
+        "gives": [{"action": action.action_type, "value": action.value} for action in actions],
+    }
 
 
 def refusal_for(
@@ -282,15 +318,18 @@ def redeem_gift_code(code: str, member_id: int, ip_address: str) -> GiftCode:
     GiftCodeRateLimited. Everything is committed together or not at all. Door access is updated after the commit,
     so a rollback cannot leave a grant behind in Accessy.
 
-    The caller's session must have no pending changes, and the caller must not hold uncommitted writes made with
-    plain SQL either: the transaction the caller has open is committed first, and this function cannot see those.
-    Pending changes in the session raise RuntimeError before anything reaches the database, so that a flush of them
-    cannot fail with an error that carries a gift code. The transaction is ended because MySQL gives a transaction the
-    data as it was when the transaction first read, and a request has usually read something by now. Without a new
+    The caller's session must have no pending changes and nothing flushed, and the caller must not hold uncommitted
+    writes made with plain SQL either, because the transaction the caller has open is committed first and a refused
+    redemption would save those writes. Pending or flushed changes in the session raise RuntimeError before anything is
+    committed, so that a flush of them cannot fail with an error that carries a gift code. Writes made with plain SQL
+    cannot be seen, so the caller has to make sure of that. The transaction is ended because MySQL gives a transaction
+    the data as it was when the transaction first read, and a request has usually read something by now. Without a new
     transaction, a redemption that waited for another one by the same member would not see the days that one added.
     """
     if db_session.new or db_session.dirty or db_session.deleted:
         raise RuntimeError("redeem_gift_code needs a session without pending changes")
+    if has_flushed_changes(db_session):
+        raise RuntimeError("redeem_gift_code needs a session without flushed changes")
     db_session.commit()
 
     with failed_attempt_guard(member_id, ip_address):

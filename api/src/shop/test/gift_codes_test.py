@@ -883,6 +883,54 @@ class GiftCodeAttemptLimitTest(GiftCodesTestBase):
         for attempt in self.attempts():
             self.assertGreater(attempt.created_at, utc_now() - FAILED_ATTEMPT_RETENTION)
 
+    def test_every_request_that_records_an_attempt_deletes_attempts_older_than_24_hours(self) -> None:
+        product = self.create_package()
+        _, active = self.create_code(product)
+        _, cancelled = self.create_code(product, status=GiftCode.Status.cancelled)
+        member = self.create_member_with_base_membership()
+
+        def found() -> None:
+            lookup_gift_code(active, None, IP)
+
+        def refused_lookup() -> None:
+            lookup_gift_code(cancelled, None, IP)
+
+        def refused_redeem() -> None:
+            with self.assertRaises(GiftCodeRefused):
+                redeem_gift_code(cancelled, member.member_id, IP)
+
+        def rate_limited() -> None:
+            self.add_attempts(MAX_FAILED_ATTEMPTS_PER_IP_ADDRESS, ip_address=IP)
+            with self.assertRaises(GiftCodeRateLimited):
+                lookup_gift_code(active, None, IP)
+
+        for name, request in (
+            ("a known code", found),
+            ("a refused lookup", refused_lookup),
+            ("a refused redeem", refused_redeem),
+            ("a rate limited request", rate_limited),
+        ):
+            with self.subTest(request=name):
+                db_session.query(GiftCodeAttempt).delete()
+                db_session.commit()
+                self.add_attempts(2, ip_address=OTHER_IP, age=FAILED_ATTEMPT_RETENTION + timedelta(minutes=1))
+                self.add_attempts(1, ip_address=OTHER_IP, age=FAILED_ATTEMPT_RETENTION - timedelta(minutes=1))
+
+                request()
+
+                db_session.expire_all()
+                remaining = [attempt for attempt in self.attempts() if attempt.ip_address == OTHER_IP]
+                self.assertEqual(1, len(remaining))
+                self.assertGreater(remaining[0].created_at, utc_now() - FAILED_ATTEMPT_RETENTION)
+
+    def test_a_request_that_is_not_recorded_deletes_nothing(self) -> None:
+        self.add_attempts(1, ip_address=OTHER_IP, age=FAILED_ATTEMPT_RETENTION + timedelta(minutes=1))
+
+        with self.assertRaises(ValueError):
+            lookup_gift_code("NOSUCHCODE", None, "not an address")
+
+        self.assertEqual(1, len(self.attempts()))
+
 
 class GiftCodeStockholmDateTest(GiftCodesTestBase):
     def test_valid_until_is_compared_with_the_stockholm_date_in_winter(self) -> None:
@@ -1012,6 +1060,59 @@ class GiftCodePendingChangesTest(GiftCodesTestBase):
         self.assertIn(action, db_session.deleted)
         db_session.rollback()
         self.assertEqual(1, db_session.query(ProductAction).filter(ProductAction.product_id == product.id).count())
+
+    def test_a_flushed_change_is_refused_and_not_committed(self) -> None:
+        product = self.create_package()
+        original_name = product.name
+        product.name = "renamed by the caller"
+        db_session.flush()
+        self.assertEqual([], list(db_session.dirty))
+
+        with self.assertRaises(RuntimeError):
+            redeem_gift_code("NOSUCHCODE", self.member.member_id, IP)
+
+        db_session.rollback()
+        self.assertEqual(original_name, db_session.get(Product, product.id).name)
+        self.assertEqual([], self.attempts())
+
+    def test_a_flushed_change_does_not_save_a_redemption_either(self) -> None:
+        product = self.create_package()
+        _, code = self.create_code(product)
+        original_name = product.name
+        product.name = "renamed by the caller"
+        db_session.flush()
+
+        with self.assertRaises(RuntimeError):
+            redeem_gift_code(code, self.member.member_id, IP)
+
+        db_session.rollback()
+        self.assertEqual(original_name, db_session.get(Product, product.id).name)
+        self.assertEqual(0, db_session.query(Transaction).count())
+        self.assertEqual(GiftCode.Status.active, db_session.query(GiftCode).one().status)
+
+    def test_a_flushed_new_row_is_refused(self) -> None:
+        db_session.add(GiftCodeAttempt(member_id=None, ip_address=OTHER_IP, created_at=utc_now()))
+        db_session.flush()
+
+        with self.assertRaises(RuntimeError):
+            redeem_gift_code("NOSUCHCODE", self.member.member_id, IP)
+
+        db_session.rollback()
+        self.assertEqual([], self.attempts())
+
+    def test_a_change_that_was_committed_or_rolled_back_does_not_count(self) -> None:
+        product = self.create_package()
+        _, code = self.create_code(product)
+        product.name = "committed by the caller"
+        db_session.flush()
+        db_session.commit()
+        db_session.get(Product, product.id).name = "rolled back by the caller"
+        db_session.flush()
+        db_session.rollback()
+
+        redeem_gift_code(code, self.member.member_id, IP)
+
+        self.assertEqual("committed by the caller", db_session.get(Product, product.id).name)
 
     def test_a_pending_code_that_duplicates_an_active_code_does_not_put_the_code_in_an_error(self) -> None:
         product = self.create_package()

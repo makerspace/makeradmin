@@ -14,6 +14,22 @@ def byte_decode(data: bytes) -> str:
 
 LOGGING_ENABLED = False
 
+# The gift code routes get the code in the request body, and anyone who has a code can redeem it, so neither the body
+# nor the query string of these requests is recorded. A redirect repeats the query string in its Location header and
+# in its body, so for these requests the response is recorded with its status and headers, but without the body and
+# without the Location header.
+SECRET_REQUEST_PATHS = ("/webshop/gift_code/lookup", "/webshop/member/current/gift_code/redeem")
+NOT_LOGGED = "<not logged>"
+SECRET_RESPONSE_HEADERS = ("location", "content-location")
+
+
+def has_secret_in_request(path: str) -> bool:
+    """
+    Whether the request is to one of the secret paths. Repeated and trailing slashes are ignored, because the router
+    redirects such a request to the real path and the client then sends the same body there.
+    """
+    return "/" + "/".join(part for part in path.split("/") if part) in SECRET_REQUEST_PATHS
+
 
 class TrafficLogger:
     LOG_LIMIT = 64 * 1024
@@ -39,21 +55,30 @@ class TrafficLogger:
 
     def commit(self, session_request: FlaskRequest, session_response: FlaskResponse) -> None:
         method = session_request.method
+        secret_request = has_secret_in_request(session_request.path)
         session_request_data = {
             "date": self.create_time,
             "method": method,
             "url": session_request.path,
             "headers": dict(session_request.headers),
-            "query": session_request.args,
+            "query": NOT_LOGGED if secret_request else session_request.args,
         }
+        response_headers = dict(session_response.headers)
+        if secret_request:
+            response_headers = {
+                name: NOT_LOGGED if name.lower() in SECRET_RESPONSE_HEADERS else value
+                for name, value in response_headers.items()
+            }
         session_response_data = {
             "date": datetime.now(timezone.utc).replace(tzinfo=None).isoformat() + "Z",
             "status": session_response.status_code,
-            "headers": dict(session_response.headers),
+            "headers": response_headers,
         }
 
         if method == "GET":
-            if len(session_response.data) > self.LOG_LIMIT:
+            if secret_request:
+                data = NOT_LOGGED
+            elif len(session_response.data) > self.LOG_LIMIT:
                 data = "<content too large for logging>"
             # Webship images are unnecessary and large
             elif session_request.path.startswith("/webshop/image/"):
@@ -63,7 +88,9 @@ class TrafficLogger:
             session_response_data["data"] = data
 
         if method != "GET":
-            if (session_request.content_length or 0) > self.LOG_LIMIT:
+            if secret_request:
+                data = NOT_LOGGED
+            elif (session_request.content_length or 0) > self.LOG_LIMIT:
                 data = "<content too large for logging>"
             else:
                 data = session_request.get_data(as_text=True)
