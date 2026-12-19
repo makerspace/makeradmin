@@ -83,18 +83,32 @@ class GiftCodeRoutesBase(ApiTest):
         super().tearDown()
 
     def add_forwarded_for_to_requests(self) -> None:
-        send = self.api.request
+        """
+        Wrap the request method of the api factory, which the whole test class shares, for this test only. The factory
+        is put back as it was when the test ends, so that a later test does not wrap the wrapper of an earlier one.
+        """
+        factory = self.api
+        had_own_request = "request" in vars(factory)
+        send = factory.request
 
         def send_with_address(method: str, path: str, forwarded_for: Any = TEST_ADDRESS, **kwargs: Any) -> Any:
             if forwarded_for is TEST_ADDRESS:
                 forwarded_for = self.client_address
-            if forwarded_for is not None:
+            sets_header = "headers" in kwargs and any(name.lower() == "x-forwarded-for" for name in kwargs["headers"])
+            if forwarded_for is not None and not sets_header:
                 if "headers" not in kwargs:
-                    kwargs["headers"] = {"Authorization": "Bearer " + kwargs.pop("token", self.api.api_token)}
+                    kwargs["headers"] = {"Authorization": "Bearer " + kwargs.pop("token", factory.api_token)}
                 kwargs["headers"] = {**kwargs["headers"], "X-Forwarded-For": forwarded_for}
             return send(method, path, **kwargs)
 
-        self.api.request = send_with_address  # type: ignore[method-assign]
+        def restore() -> None:
+            if had_own_request:
+                factory.request = send  # type: ignore[method-assign]
+            else:
+                del factory.request
+
+        factory.request = send_with_address  # type: ignore[method-assign]
+        self.addCleanup(restore)
 
     def attempt_ids(self, where: str, **params: Any) -> list[int]:
         return [
@@ -1001,6 +1015,48 @@ class GiftCodeRoutesForwardedAddressTest(GiftCodeRoutesBase):
         # Another client is not limited, and neither is a request that did not come through the proxy.
         self.miss(f"{self.client_address}, {self.spoofed_address}").expect(404, what="not_found")
         self.post(LOOKUP, {"code": code}, headers={}, forwarded_for=None).expect(200)
+
+
+class GiftCodeRoutesRequestHeadersTest(GiftCodeRoutesBase):
+    """
+    The test base that adds X-Forwarded-For to requests, looked at from the outside: the headers that reach the http
+    client. Each test makes requests of its own, so one that runs after another shows whether a wrapper was left behind.
+    """
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        try:
+            assert "request" not in vars(cls.api), "a test left its request wrapper on the shared api factory"
+        finally:
+            super().tearDownClass()
+
+    def sent_headers(self, *args: Any, **kwargs: Any) -> dict[str, str]:
+        with patch("test_aid.api.requests.request") as http_request:
+            self.post(*args, **kwargs)
+        return http_request.call_args.kwargs["headers"]
+
+    def test_a_request_gets_the_address_of_the_test(self) -> None:
+        headers = self.sent_headers(LOOKUP, {"code": "A"})
+
+        self.assertEqual(self.client_address, headers["X-Forwarded-For"])
+        self.assertTrue(headers["Authorization"].startswith("Bearer "))
+
+    def test_a_request_without_an_address_sends_no_header(self) -> None:
+        self.assertNotIn("X-Forwarded-For", self.sent_headers(LOOKUP, {"code": "A"}, forwarded_for=None))
+        self.assertNotIn("X-Forwarded-For", self.sent_headers(LOOKUP, {"code": "A"}, headers={}, forwarded_for=None))
+
+    def test_a_header_the_test_sends_itself_is_kept(self) -> None:
+        value = f"{self.client_address}, 2001:db8::2"
+        for name in ("X-Forwarded-For", "x-forwarded-for"):
+            with self.subTest(name=name):
+                headers = self.sent_headers(LOOKUP, {"code": "A"}, headers={name: value})
+
+                self.assertEqual({name: value}, headers)
+
+    def test_an_address_argument_is_sent_as_the_header(self) -> None:
+        headers = self.sent_headers(LOOKUP, {"code": "A"}, headers={}, forwarded_for="2001:db8::3")
+
+        self.assertEqual({"X-Forwarded-For": "2001:db8::3"}, headers)
 
 
 class GiftCodeRoutesTrafficLogTest(GiftCodeRoutesBase):
