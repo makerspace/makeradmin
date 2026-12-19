@@ -309,6 +309,9 @@ def lookup_gift_code(code: str, member_id: Optional[int], ip_address: str) -> Gi
         product = db_session.get(Product, gift_code.product_id)
         assert product is not None
         member = db_session.get(Member, member_id) if member_id is not None else None
+        if member is not None and member.deleted_at is not None:
+            # A deleted member can still hold a valid token. It is looked up like a visitor, as when the row is gone.
+            member = None
         return GiftCodeLookup(product=product, refusal=refusal_for(gift_code, product, member, stockholm_today()))
 
 
@@ -352,9 +355,10 @@ def redeem_gift_code(code: str, member_id: int, ip_address: str) -> GiftCode:
 def _redeem(code: str, member_id: int) -> tuple[GiftCode, bool]:
     """Returns the redeemed code and whether the package's lab access was added, which is when Accessy needs updating."""
     # The member row is locked before the code row, always in that order. Two redemptions by the same member then
-    # run one after the other, and the second one adds its days after the first one's.
+    # run one after the other, and the second one adds its days after the first one's. A deleted member can still hold a
+    # valid token, and is refused like a member that does not exist.
     locked_member_id = db_session.execute(
-        select(Member.member_id).where(Member.member_id == member_id).with_for_update()
+        select(Member.member_id).where(Member.member_id == member_id, Member.deleted_at.is_(None)).with_for_update()
     ).scalar_one_or_none()
     if locked_member_id is None:
         raise NotFound(message=f"Could not find member with id {member_id}.")

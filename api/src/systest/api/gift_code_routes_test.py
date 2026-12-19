@@ -180,6 +180,10 @@ class GiftCodeRoutesBase(ApiTest):
         self.extra_product_ids = getattr(self, "extra_product_ids", []) + [product.id]
         return product.id
 
+    def soft_delete(self, member: Member) -> None:
+        db_session.execute(update(Member).where(Member.member_id == member.member_id).values(deleted_at=utc_now()))
+        db_session.commit()
+
     def typed(self, code: str) -> str:
         """The code the way a person types it: lower case, with hyphens and spaces."""
         return f" {code[:4].lower()}-{code[4:8]} {code[8:12]}-{code[12:]} "
@@ -273,6 +277,15 @@ class GiftCodeRoutesLookupTest(GiftCodeRoutesBase):
         )
         # Without login the member is not known, so the base membership is not checked.
         self.lookup(code).expect(200, data__can_redeem=True, data__reason=None)
+
+    def test_lookup_by_a_member_deleted_after_login_is_answered_like_a_visitor(self) -> None:
+        code = self.create_code()
+        without_membership = self.create_member(base_membership=False)
+        token = self.login(without_membership)
+        self.lookup(code, token).expect(200, data__can_redeem=False, data__reason="base_membership_required")
+        self.soft_delete(without_membership)
+
+        self.lookup(code, token).expect(200, data__can_redeem=True, data__reason=None)
 
     def test_starter_package_can_be_looked_up_by_a_member_without_base_membership(self) -> None:
         product_id = self.create_starter_package()
@@ -521,6 +534,30 @@ class GiftCodeRoutesRedeemTest(GiftCodeRoutesBase):
             self.member.member_id,
             db_session.query(GiftCode.redeemed_by_member_id).filter(GiftCode.code == code).scalar(),
         )
+
+    def test_a_member_deleted_after_login_cannot_redeem_and_the_code_stays_active(self) -> None:
+        code = self.create_code()
+        member_id = self.member.member_id
+
+        def state() -> tuple[int, int, int]:
+            db_session.rollback()
+            return (
+                db_session.query(Transaction).filter(Transaction.member_id == member_id).count(),
+                db_session.query(Span).filter(Span.member_id == member_id, Span.deleted_at.is_(None)).count(),
+                db_session.query(GiftCodeAttempt).filter(GiftCodeAttempt.member_id == member_id).count(),
+            )
+
+        before = state()
+        self.soft_delete(self.member)
+
+        self.redeem(code).expect(404, status="error")
+
+        self.assertEqual(before, state())
+        self.assertEqual(GiftCode.Status.active, self.status_of(code))
+        db_session.execute(update(Member).where(Member.member_id == member_id).values(deleted_at=None))
+        db_session.commit()
+        self.redeem(code).expect(200)
+        self.assertEqual(GiftCode.Status.redeemed, self.status_of(code))
 
     def test_each_refusal_has_its_own_status_reason_and_message(self) -> None:
         without_membership = self.create_member(base_membership=False)

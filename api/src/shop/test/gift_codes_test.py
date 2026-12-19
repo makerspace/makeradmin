@@ -15,7 +15,7 @@ import shop.models
 from membership.models import Span
 from messages.models import Message
 from service.db import db_session
-from service.error import InternalServerError, log
+from service.error import InternalServerError, NotFound, log
 from shop.gift_codes import (
     FAILED_ATTEMPT_RETENTION,
     FAILED_ATTEMPT_WINDOW,
@@ -294,6 +294,18 @@ class GiftCodeLookupTest(GiftCodesTestBase):
 
         self.assertEqual(GiftCodeRefusal.base_membership_required, result.refusal)
         self.assertFalse(result.can_redeem)
+
+    def test_deleted_member_is_looked_up_like_a_visitor(self) -> None:
+        _, code = self.create_code(self.create_package(labaccess_days=60))
+        member = self.db.create_member()
+        member.deleted_at = utc_now()
+        db_session.commit()
+
+        result = lookup_gift_code(code, member.member_id, IP)
+
+        # A member without base membership is refused, so this shows that the deleted member is not checked.
+        self.assertTrue(result.can_redeem)
+        self.assertIsNone(result.refusal)
 
     def test_access_only_package_is_not_refused_for_member_with_base_membership(self) -> None:
         _, code = self.create_code(self.create_package(labaccess_days=60))
@@ -603,6 +615,31 @@ class GiftCodeRedeemTest(GiftCodesTestBase):
         self.assertIsNone(gift_code.redeemed_transaction_id)
         self.assertEqual(0, db_session.query(Transaction).count())
         self.assertEqual([], self.attempts())
+
+    def test_deleted_member_is_refused_like_a_missing_member_and_the_code_stays_active(self) -> None:
+        gift_code, code = self.create_code(self.create_package())
+        member = self.create_member_with_base_membership(labaccess_agreement_at=utc_now())
+        member.deleted_at = utc_now()
+        db_session.commit()
+        spans_before = db_session.query(Span).filter(Span.member_id == member.member_id).count()
+
+        with self.assertRaises(NotFound):
+            redeem_gift_code(code, member.member_id, IP)
+
+        db_session.refresh(gift_code)
+        self.assertEqual(GiftCode.Status.active, gift_code.status)
+        self.assertIsNone(gift_code.redeemed_by_member_id)
+        self.assertIsNone(gift_code.redeemed_transaction_id)
+        self.assertEqual(0, db_session.query(Transaction).count())
+        self.assertEqual(spans_before, db_session.query(Span).filter(Span.member_id == member.member_id).count())
+        self.assertEqual([], self.attempts())
+
+        # The member is not blocked for good: once the member is back, the same code works.
+        member.deleted_at = None
+        db_session.commit()
+        redeem_gift_code(code, member.member_id, IP)
+        db_session.refresh(gift_code)
+        self.assertEqual(GiftCode.Status.redeemed, gift_code.status)
 
     def test_base_membership_that_starts_tomorrow_does_not_give_access_today(self) -> None:
         gift_code, code = self.create_code(self.create_package(labaccess_days=60))
