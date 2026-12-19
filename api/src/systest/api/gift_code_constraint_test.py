@@ -5,9 +5,10 @@ from uuid import uuid4
 
 from membership.models import Member
 from service.db import db_session
+from shop.gift_codes import delete_old_attempts, utc_now
 from shop.models import GiftCode, GiftCodeAttempt, Product, Transaction
 from shop.pay import cleanup_pending_members
-from sqlalchemy import delete, insert, select, text, update
+from sqlalchemy import delete, event, insert, select, text, update
 from sqlalchemy.exc import DBAPIError
 from test_aid.systest_base import SystestBase
 
@@ -426,3 +427,66 @@ class GiftCodeForeignKeyTest(SystestBase):
         attempt = self.attempt_row(attempt_id)
         self.assertIsNotNone(attempt)
         self.assertIsNone(attempt.member_id)
+
+
+class GiftCodeAttemptIndexTest(SystestBase):
+    """
+    Every request that records an attempt deletes the attempts older than the retention, with a condition on the time
+    only. The check is on the plan MySQL makes for the statement the code runs, with enough rows in the table for a
+    full scan to look worse than a range.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.ip_address = uuid4().hex[:32]
+
+    def tearDown(self) -> None:
+        db_session.rollback()
+        db_session.execute(delete(GiftCodeAttempt).where(GiftCodeAttempt.ip_address == self.ip_address))
+        db_session.commit()
+        super().tearDown()
+
+    def statement_run_by_delete_old_attempts(self) -> tuple[str, Any]:
+        statements: list[tuple[str, Any]] = []
+
+        def record(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool) -> None:
+            statements.append((statement, parameters))
+
+        engine = db_session.get_bind()
+        event.listen(engine, "before_cursor_execute", record)
+        try:
+            delete_old_attempts()
+        finally:
+            event.remove(engine, "before_cursor_execute", record)
+        (deletes,) = [(s, p) for s, p in statements if s.startswith("DELETE FROM webshop_gift_code_attempts")]
+        return deletes
+
+    def test_the_delete_of_old_attempts_uses_an_index_on_the_time(self) -> None:
+        now = utc_now()
+        db_session.execute(
+            insert(GiftCodeAttempt),
+            [dict(member_id=None, ip_address=self.ip_address, created_at=now) for _ in range(500)],
+        )
+        db_session.commit()
+
+        statement, parameters = self.statement_run_by_delete_old_attempts()
+        # The call above deleted the old rows. Put one back, so that the plan is made for a delete that has a row to find.
+        db_session.add(GiftCodeAttempt(member_id=None, ip_address=self.ip_address, created_at=now - timedelta(days=2)))
+        db_session.commit()
+        plan = db_session.connection().exec_driver_sql(f"EXPLAIN {statement}", parameters).mappings().all()
+        db_session.rollback()
+
+        self.assertEqual(1, len(plan), plan)
+        self.assertEqual("gift_code_attempts_created_index", plan[0]["key"], plan)
+        self.assertEqual("range", plan[0]["type"], plan)
+
+    def test_the_index_on_the_time_has_the_time_alone(self) -> None:
+        columns = db_session.execute(
+            text(
+                "SELECT COLUMN_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() "
+                "AND TABLE_NAME = 'webshop_gift_code_attempts' AND INDEX_NAME = 'gift_code_attempts_created_index' "
+                "ORDER BY SEQ_IN_INDEX"
+            )
+        ).all()
+
+        self.assertEqual([("created_at",)], [tuple(row) for row in columns])

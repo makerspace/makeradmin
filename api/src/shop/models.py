@@ -410,6 +410,7 @@ class GiftCodeAttempt(Base):
     __table_args__ = (
         Index("gift_code_attempts_member_created_index", "member_id", "created_at"),
         Index("gift_code_attempts_ip_created_index", "ip_address", "created_at"),
+        Index("gift_code_attempts_created_index", "created_at"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, nullable=False, autoincrement=True)

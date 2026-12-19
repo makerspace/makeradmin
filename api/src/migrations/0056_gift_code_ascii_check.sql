@@ -7,3 +7,8 @@
 ALTER TABLE `webshop_gift_codes`
     DROP CHECK `gift_codes_code_normalised`,
     ADD CONSTRAINT `gift_codes_code_normalised` CHECK (REGEXP_LIKE(`code`, '^[A-Z0-9]+\\z', 'c'));
+
+-- Every request that records an attempt deletes the attempts older than the retention, by time only. Both existing
+-- indexes start with another column, so without this index each of those deletes reads the whole table.
+ALTER TABLE `webshop_gift_code_attempts`
+    ADD INDEX `gift_code_attempts_created_index` (`created_at`);
