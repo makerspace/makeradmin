@@ -559,6 +559,34 @@ class GiftCodeRoutesRedeemTest(GiftCodeRoutesBase):
         self.redeem(code).expect(200)
         self.assertEqual(GiftCode.Status.redeemed, self.status_of(code))
 
+    def test_a_member_who_is_signing_up_redeems_a_starter_code_and_is_activated(self) -> None:
+        # register() creates the member with deleted_at and pending_activation set, and logs them in.
+        code = self.create_code(product_id=self.create_starter_package())
+        signing_up = self.create_member(base_membership=False)
+        token = self.login(signing_up)
+        db_session.execute(
+            update(Member)
+            .where(Member.member_id == signing_up.member_id)
+            .values(deleted_at=utc_now(), pending_activation=True)
+        )
+        db_session.commit()
+
+        self.redeem(code, token).expect(200, status="ok")
+
+        db_session.rollback()
+        deleted_at, pending_activation = (
+            db_session.query(Member.deleted_at, Member.pending_activation)
+            .filter(Member.member_id == signing_up.member_id)
+            .one()
+        )
+        self.assertIsNone(deleted_at)
+        self.assertFalse(pending_activation)
+        self.assertEqual(GiftCode.Status.redeemed, self.status_of(code))
+        self.assertEqual(
+            signing_up.member_id,
+            db_session.query(GiftCode.redeemed_by_member_id).filter(GiftCode.code == code).scalar(),
+        )
+
     def test_each_refusal_has_its_own_status_reason_and_message(self) -> None:
         without_membership = self.create_member(base_membership=False)
         token_without_membership = self.login(without_membership)
