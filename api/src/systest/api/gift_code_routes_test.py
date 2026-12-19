@@ -32,18 +32,29 @@ from test_aid.systest_base import ApiTest
 LOOKUP = "/webshop/gift_code/lookup"
 REDEEM = "/webshop/member/current/gift_code/redeem"
 
+TEST_ADDRESS = object()  # Stands for the address of the test, as the forwarded_for argument of a request.
+
+
+def documentation_address() -> str:
+    """An IPv6 address in the documentation range, in a /64 network no other test and no real client has."""
+    unique = uuid4().hex
+    return f"2001:db8:{unique[:4]}:{unique[4:8]}::1"
+
 
 class GiftCodeRoutesBase(ApiTest):
     """
     Base for tests of the gift code routes. The data is made directly in the database, because the routes are what is
     tested. Members get an access token made in the database too, so that they can call the member routes.
+
+    Every request to the api carries an X-Forwarded-For header with an address of the test's own, as the proxy would
+    add it, so the attempts the api records for the test are the only ones at that address. A request that should reach
+    the api without the header says `forwarded_for=None`.
     """
 
     def setUp(self) -> None:
         super().setUp()
-        (self.first_attempt_id,) = db_session.execute(
-            text("SELECT COALESCE(MAX(id), 0) FROM webshop_gift_code_attempts")
-        ).one()
+        self.client_address = documentation_address()
+        self.add_forwarded_for_to_requests()
         self.category = self.db.create_category()
         self.product = self.db.create_product(
             category_id=self.category.id, show=False, product_metadata={"gift_package": f"test-{uuid4()}"}
@@ -55,7 +66,6 @@ class GiftCodeRoutesBase(ApiTest):
         self.member_ids: list[int] = []
         self.member = self.create_member()
         self.token = self.login(self.member)
-        self.api_address = self.address_the_api_sees()
 
     def tearDown(self) -> None:
         db_session.rollback()
@@ -65,25 +75,26 @@ class GiftCodeRoutesBase(ApiTest):
         for member_id in self.member_ids:
             db_session.execute(text("DELETE FROM access_tokens WHERE user_id = :id"), {"id": member_id})
             self.delete_attempts_where("member_id = :id", id=member_id)
-        # Misses without a member that the api got from this test container. Attempts from other addresses belong to
-        # tests that remove them themselves, and the ones made before this test started are not its own.
-        self.delete_attempts_where(
-            "member_id IS NULL AND ip_address = :ip AND id > :first", ip=self.api_address, first=self.first_attempt_id
-        )
+        self.delete_attempts_where("ip_address = :ip", ip=normalise_ip_address(self.client_address))
         for product_id in product_ids:
             self.db.delete_product(product_id)
         self.db.delete_category(self.category.id)
         db_session.commit()
         super().tearDown()
 
-    def address_the_api_sees(self) -> str:
-        """The address the api has for this test container: it stores the address of every authenticated request."""
-        self.get("/webshop/member/current/pending_actions", token=self.token).expect(200)
-        db_session.rollback()
-        (ip_address,) = db_session.execute(
-            text("SELECT ip FROM access_tokens WHERE access_token = :token"), {"token": self.token}
-        ).one()
-        return normalise_ip_address(ip_address)
+    def add_forwarded_for_to_requests(self) -> None:
+        send = self.api.request
+
+        def send_with_address(method: str, path: str, forwarded_for: Any = TEST_ADDRESS, **kwargs: Any) -> Any:
+            if forwarded_for is TEST_ADDRESS:
+                forwarded_for = self.client_address
+            if forwarded_for is not None:
+                if "headers" not in kwargs:
+                    kwargs["headers"] = {"Authorization": "Bearer " + kwargs.pop("token", self.api.api_token)}
+                kwargs["headers"] = {**kwargs["headers"], "X-Forwarded-For": forwarded_for}
+            return send(method, path, **kwargs)
+
+        self.api.request = send_with_address  # type: ignore[method-assign]
 
     def attempt_ids(self, where: str, **params: Any) -> list[int]:
         return [
@@ -699,9 +710,9 @@ class GiftCodeRoutesAttemptLimitTest(GiftCodeRoutesBase):
 
 class GiftCodeRoutesInProcessTest(GiftCodeRoutesBase):
     """
-    The routes called inside the test process, with an address of the test's own choosing. Through the api the
-    address is always the one the test container has, which every test shares, so a limit per address cannot be
-    reached there without blocking the other tests. The code, the database and the error handling are the api's.
+    The routes called inside the test process, with an address of the test's own choosing, also one the api would
+    refuse (no address at all) and many addresses in one network. The code, the database and the error handling are
+    the api's.
     """
 
     @classmethod
@@ -714,8 +725,8 @@ class GiftCodeRoutesInProcessTest(GiftCodeRoutesBase):
     def setUp(self) -> None:
         super().setUp()
         # A documentation address range, a different /64 network for every test.
-        self.network = f"2001:db8:{uuid4().hex[:4]}:{uuid4().hex[:4]}"
-        self.ip_address = f"{self.network}::1"
+        self.ip_address = documentation_address()
+        self.network = self.ip_address.removesuffix("::1")
         self.addCleanup(self.delete_attempts)
 
     def delete_attempts(self) -> None:
@@ -759,7 +770,7 @@ class GiftCodeRoutesInProcessTest(GiftCodeRoutesBase):
         )
 
         # Other addresses are not limited, and a request that comes through the api is not affected either.
-        self.assertEqual(404, self.miss(f"2001:db8:{uuid4().hex[:4]}:{uuid4().hex[:4]}::1").status_code)
+        self.assertEqual(404, self.miss(documentation_address()).status_code)
         self.assertEqual(200, self.call(LOOKUP, code, "198.51.100.7").status_code)
         self.lookup(code).expect(200)
 
@@ -825,7 +836,7 @@ class GiftCodeRoutesInProcessTest(GiftCodeRoutesBase):
         )
 
     def add_old_attempt(self, age: timedelta) -> int:
-        ip_address = f"2001:db8:{uuid4().hex[:4]}:{uuid4().hex[:4]}::1"
+        ip_address = documentation_address()
         attempt = GiftCodeAttempt(member_id=None, ip_address=ip_address, created_at=utc_now() - age)
         db_session.add(attempt)
         db_session.flush()
@@ -920,18 +931,11 @@ class GiftCodeRoutesForwardedAddressTest(GiftCodeRoutesBase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.client_address = f"2001:db8:{uuid4().hex[:4]}:{uuid4().hex[:4]}::1"
-        self.spoofed_address = f"2001:db8:{uuid4().hex[:4]}:{uuid4().hex[:4]}::1"
-        self.addCleanup(
-            self.delete_attempts_where,
-            "ip_address IN (:client, :spoofed)",
-            client=normalise_ip_address(self.client_address),
-            spoofed=normalise_ip_address(self.spoofed_address),
-        )
+        self.spoofed_address = documentation_address()
+        self.addCleanup(self.delete_attempts_where, "ip_address = :ip", ip=normalise_ip_address(self.spoofed_address))
 
     def miss(self, forwarded_for: Optional[str]) -> Any:
-        headers = {} if forwarded_for is None else {"X-Forwarded-For": forwarded_for}
-        return self.post(LOOKUP, {"code": f"NOSUCH{uuid4().hex[:16].upper()}"}, headers=headers)
+        return self.post(LOOKUP, {"code": f"NOSUCH{uuid4().hex[:16].upper()}"}, headers={}, forwarded_for=forwarded_for)
 
     def recorded_addresses(self) -> list[str]:
         db_session.rollback()
@@ -964,23 +968,30 @@ class GiftCodeRoutesForwardedAddressTest(GiftCodeRoutesBase):
         self.assertEqual([normalise_ip_address(self.client_address)] * 4, self.recorded_addresses())
 
     def test_a_request_without_the_header_keeps_the_address_of_the_caller(self) -> None:
-        self.post(LOOKUP, {"code": f"NOSUCH{uuid4().hex[:16].upper()}"}, token=self.token).expect(404)
-
-        self.assertEqual(
-            [self.api_address],
-            [
-                ip_address
-                for (ip_address,) in db_session.execute(
-                    text("SELECT ip_address FROM webshop_gift_code_attempts WHERE member_id = :id"),
-                    {"id": self.member.member_id},
-                )
-            ],
+        # An authenticated request makes the api store the address it sees for the token.
+        self.get("/webshop/member/current/pending_actions", token=self.token, forwarded_for=None).expect(200)
+        self.post(LOOKUP, {"code": f"NOSUCH{uuid4().hex[:16].upper()}"}, token=self.token, forwarded_for=None).expect(
+            404
         )
+
+        db_session.rollback()
+        (token_address,) = db_session.execute(
+            text("SELECT ip FROM access_tokens WHERE access_token = :token"), {"token": self.token}
+        ).one()
+        recorded = [
+            ip_address
+            for (ip_address,) in db_session.execute(
+                text("SELECT ip_address FROM webshop_gift_code_attempts WHERE member_id = :id"),
+                {"id": self.member.member_id},
+            )
+        ]
+        self.assertEqual([normalise_ip_address(token_address)], recorded)
+        self.assertNotEqual(normalise_ip_address(self.client_address), recorded[0])
 
     def test_changing_the_first_address_does_not_get_around_the_limit(self) -> None:
         code = self.create_code()
         for _ in range(MAX_FAILED_ATTEMPTS_PER_IP_ADDRESS):
-            spoofed = f"2001:db8:{uuid4().hex[:4]}:{uuid4().hex[:4]}::1"
+            spoofed = documentation_address()
             self.miss(f"{spoofed}, {self.client_address}").expect(404, what="not_found")
 
         self.miss(f"{self.spoofed_address}, {self.client_address}").expect(429, what="rate_limited")
@@ -989,7 +1000,7 @@ class GiftCodeRoutesForwardedAddressTest(GiftCodeRoutesBase):
         ).expect(429, what="rate_limited")
         # Another client is not limited, and neither is a request that did not come through the proxy.
         self.miss(f"{self.client_address}, {self.spoofed_address}").expect(404, what="not_found")
-        self.lookup(code).expect(200)
+        self.post(LOOKUP, {"code": code}, headers={}, forwarded_for=None).expect(200)
 
 
 class GiftCodeRoutesTrafficLogTest(GiftCodeRoutesBase):
