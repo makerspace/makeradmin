@@ -45,6 +45,17 @@
         "description": "Här hittar du alla digitala kurser som $t(brand:makerspace_name) har. De flesta kurser sker på plats och annonseras i facebook-gruppen och på slack. Men vissa har en digital variant som du kan ta när du vill.",
         "title": "Kurser"
     },
+    "gift_codes": {
+        "refusal": {
+            "base_membership_required": "Den här presentkoden ger makerspace access, som kräver ett basmedlemsskap. Skaffa ett basmedlemsskap först och ange sedan koden igen.",
+            "cancelled": "Den här presentkoden har annullerats.",
+            "expired": "Den här presentkoden har gått ut.",
+            "not_found": "Vi hittar inte den presentkoden. Kontrollera koden och försök igen.",
+            "rate_limited": "För många koder som inte hittades. Vänta en stund och försök igen.",
+            "redeemed": "Den här presentkoden har redan använts.",
+            "required": "Ange en presentkod."
+        }
+    },
     "history": {
         "receipt": "Kvitto",
         "receipt_has_been_sent": "Ett kvitto har också skickats till din email.",
