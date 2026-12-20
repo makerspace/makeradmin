@@ -1,7 +1,7 @@
 import threading
 import time
 import traceback
-from datetime import timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Callable, Optional
 from unittest.mock import patch
@@ -110,6 +110,28 @@ class GiftCodesMysqlTest(SystestBase):
         with self.assertRaises(GiftCodeRefused) as raised:
             redeem_gift_code(code, self.member.member_id, self.ip_address)
         self.assertEqual(GiftCodeRefusal.redeemed, raised.exception.reason)
+
+    def test_redeemed_just_before_midnight_is_stored_on_that_day(self) -> None:
+        # A day in the past: redeeming deletes the attempts older than a day before the pinned time, and a pinned time
+        # in the future would delete the attempts that tests running at the same moment are counting.
+        self.db.create_span(
+            member=self.member,
+            type=Span.MEMBERSHIP,
+            startdate=date(2020, 1, 1),
+            enddate=date(2020, 12, 31),
+        )
+        code = f"GIFT{uuid4().hex[:16].upper()}"
+        gift_code = self.create_code(code, valid_until=date(2020, 3, 11))
+
+        # 23:59:59.6 UTC is 00:59:59.6 on 11 March in Stockholm, still the last day the code can be redeemed.
+        with patch(
+            "shop.gift_codes.current_time", return_value=datetime(2020, 3, 10, 23, 59, 59, 600000, tzinfo=timezone.utc)
+        ):
+            redeem_gift_code(code, self.member.member_id, self.ip_address)
+
+        db_session.expire_all()
+        gift_code = db_session.get(GiftCode, gift_code.id)
+        self.assertEqual(datetime(2020, 3, 10, 23, 59, 59), gift_code.redeemed_at)
 
     def test_valid_until_today_is_redeemable_and_yesterday_is_expired(self) -> None:
         last_day = f"GIFT{uuid4().hex[:16].upper()}"

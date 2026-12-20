@@ -446,6 +446,16 @@ class GiftCodeRedeemTest(GiftCodesTestBase):
         self.assertEqual(transaction.id, gift_code.redeemed_transaction_id)
         self.assertEqual(utc_now(), gift_code.redeemed_at)
 
+    def test_redeemed_at_is_stored_in_whole_seconds_without_rounding_to_the_next_day(self) -> None:
+        gift_code, code = self.create_code(self.create_package())
+        member = self.create_member_with_base_membership()
+        self.set_time(datetime(2027, 3, 10, 23, 59, 59, 600000, tzinfo=timezone.utc))
+
+        redeem_gift_code(code, member.member_id, IP)
+
+        db_session.refresh(gift_code)
+        self.assertEqual(datetime(2027, 3, 10, 23, 59, 59), gift_code.redeemed_at)
+
     def test_redeem_returns_the_code_row(self) -> None:
         gift_code, code = self.create_code(self.create_package())
         member = self.create_member_with_base_membership()
@@ -928,6 +938,15 @@ class GiftCodeAttemptLimitTest(GiftCodesTestBase):
         self.assertIsNone(attempt.member_id)
         self.assertEqual(IP, attempt.ip_address)
         self.assertEqual(utc_now(), attempt.created_at)
+
+    def test_attempt_time_is_stored_in_whole_seconds(self) -> None:
+        self.set_time(datetime(2027, 3, 10, 23, 59, 59, 600000, tzinfo=timezone.utc))
+
+        with self.assertRaises(GiftCodeNotFound):
+            lookup_gift_code("NOSUCHCODE", None, IP)
+
+        (attempt,) = self.attempts()
+        self.assertEqual(datetime(2027, 3, 10, 23, 59, 59), attempt.created_at)
 
     def test_ipv6_addresses_in_the_same_64_network_share_the_limit(self) -> None:
         self.add_attempts(MAX_FAILED_ATTEMPTS_PER_IP_ADDRESS, ip_address="2001:db8:0:1::")

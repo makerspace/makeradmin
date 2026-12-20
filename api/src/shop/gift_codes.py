@@ -98,7 +98,11 @@ def stockholm_today() -> date:
 
 
 def utc_now() -> datetime:
-    return current_time().replace(tzinfo=None)
+    """
+    The time as the database stores it, UTC and whole seconds. MySQL rounds a fraction of a second to the nearest
+    second when it stores it, and a time just before midnight would end up on the next day.
+    """
+    return current_time().replace(tzinfo=None, microsecond=0)
 
 
 def normalise_ip_address(ip_address: str) -> str:
