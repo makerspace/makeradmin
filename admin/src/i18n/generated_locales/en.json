@@ -31,6 +31,15 @@
     "common": {
         "todo": "should really add some translation for the admin interface too"
     },
+    "gift_code_admin": {
+        "errors": {
+            "cancel_cancelled": "This gift code is already cancelled.",
+            "cancel_expired": "This gift code has expired and cannot be cancelled.",
+            "cancel_note_required": "A note is required to cancel a gift code.",
+            "cancel_note_too_long": "The note can be at most {{max}} characters.",
+            "cancel_redeemed": "This gift code has been redeemed and cannot be cancelled."
+        }
+    },
     "member_quizzes": {
         "error_loading": "Could not load quiz statistics",
         "loading": "Loading...",

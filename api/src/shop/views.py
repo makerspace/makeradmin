@@ -9,7 +9,18 @@ from dataclasses_json import DataClassJsonMixin
 from flask import Response, g, jsonify, make_response, request, send_file
 from membership.models import Member
 from multiaccessy.invite import AccessyInvitePreconditionFailed, ensure_accessy_labaccess
-from service.api_definition import DELETE, GET, MEMBER_EDIT, POST, PUBLIC, USER, WEBSHOP, WEBSHOP_EDIT
+from service.api_definition import (
+    DELETE,
+    GET,
+    MEMBER_EDIT,
+    POST,
+    PUBLIC,
+    USER,
+    WEBSHOP,
+    WEBSHOP_EDIT,
+    Arg,
+    iso_date,
+)
 from service.db import db_session
 from service.entity import OrmSingeRelation, OrmSingleSingleRelation
 from service.error import BadRequest, PreconditionFailed
@@ -29,6 +40,15 @@ from shop.entities import (
     transaction_content_entity,
     transaction_cost_center_entity,
     transaction_entity,
+)
+from shop.gift_code_admin import (
+    admin_users_only,
+    cancel_gift_code,
+    gift_code_entity,
+    members_over_lab_access_limit,
+    never_in_the_address,
+    text_only,
+    unused_on_date,
 )
 from shop.models import Product, ProductImage, TransactionContent
 from shop.pay import (
@@ -157,6 +177,47 @@ service.related_entity_routes(
     relation=OrmSingeRelation("products", "gift_card_id"),
     permission_list=WEBSHOP,
 )
+
+# The list is a POST because a code typed into the search must not end up in the address, which the access log writes.
+# There is no GET list, and a request to the search with a query string is refused.
+service.route(
+    "/gift-code/search",
+    endpoint="GiftCode_search",
+    method=POST,
+    permission=WEBSHOP,
+    flat_return=True,
+)(admin_users_only(never_in_the_address(gift_code_entity.list)))
+
+service.route(
+    "/gift-code/<int:entity_id>",
+    endpoint="GiftCode_read",
+    method=GET,
+    permission=WEBSHOP,
+)(admin_users_only(gift_code_entity.read))
+
+
+@service.route("/gift-code/<int:gift_code_id>/cancel", method=POST, permission=WEBSHOP_EDIT)
+@admin_users_only
+def gift_code_cancel(gift_code_id: int, note: str = Arg(text_only)) -> Any:
+    """Cancel an active gift code that has not expired. A note with the reason is required."""
+    # A service user has no member to record.
+    cancelled_by = g.user_id if g.user_id > 0 else None
+    return cancel_gift_code(gift_code_id, note, cancelled_by)
+
+
+@service.route("/gift-code/report/unused", method=GET, permission=WEBSHOP)
+@admin_users_only
+def gift_code_report_unused(date: Any = Arg(iso_date)) -> Any:
+    """The gift codes that were unused on a date, split into still valid and expired, with the price paid for each."""
+    return unused_on_date(date)
+
+
+@service.route("/gift-code/report/lab-access-over-limit", method=GET, permission=WEBSHOP)
+@admin_users_only
+def gift_code_report_lab_access_over_limit() -> Any:
+    """Members whose redeemed gift codes gave more than 365 days of lab access in the last 12 months."""
+    return members_over_lab_access_limit()
+
 
 service.related_entity_routes(
     path="/member/<int:related_entity_id>/transactions",

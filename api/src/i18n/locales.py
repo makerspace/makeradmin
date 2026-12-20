@@ -31,6 +31,16 @@ class brandTranslator(Protocol):
 class commonTranslator(Protocol):
     def __call__(self, key: Literal["todo","common:todo"]) -> str: ...
 
+class gift_code_adminTranslator(Protocol):
+    @overload
+    def __call__(self, key: Literal["errors.cancel_cancelled","errors.cancel_expired","errors.cancel_note_required","errors.cancel_redeemed","gift_code_admin:errors.cancel_cancelled","gift_code_admin:errors.cancel_expired","gift_code_admin:errors.cancel_note_required","gift_code_admin:errors.cancel_redeemed"]) -> str: ...
+
+    @overload
+    def __call__(self, key: Literal["errors.cancel_note_too_long","gift_code_admin:errors.cancel_note_too_long"], *, max: str | int | float) -> str: ...
+
+def __call__(self, key: str, **kwargs: Any) -> str: ...
+
+
 class member_quizzesTranslator(Protocol):
     def __call__(self, key: Literal["error_loading","loading","no_quizzes","table.completion","table.correctly_answered","table.max_achieved","table.quiz","table.status","member_quizzes:error_loading","member_quizzes:loading","member_quizzes:no_quizzes","member_quizzes:table.completion","member_quizzes:table.correctly_answered","member_quizzes:table.max_achieved","member_quizzes:table.quiz","member_quizzes:table.status"]) -> str: ...
 
@@ -86,6 +96,14 @@ def translate(key: Literal["billing_address","email","homepage_url","makerspace_
 
 @overload
 def translate(key: Literal["todo","common:todo"]) -> str: ...
+
+
+@overload
+def translate(key: Literal["errors.cancel_cancelled","errors.cancel_expired","errors.cancel_note_required","errors.cancel_redeemed","gift_code_admin:errors.cancel_cancelled","gift_code_admin:errors.cancel_expired","gift_code_admin:errors.cancel_note_required","gift_code_admin:errors.cancel_redeemed"]) -> str: ...
+
+
+@overload
+def translate(key: Literal["errors.cancel_note_too_long","gift_code_admin:errors.cancel_note_too_long"], *, max: str | int | float) -> str: ...
 
 
 @overload
@@ -156,6 +174,10 @@ def translator(prefix: Literal['brand']) -> brandTranslator: ...
 
 @overload
 def translator(prefix: Literal['common']) -> commonTranslator: ...
+
+
+@overload
+def translator(prefix: Literal['gift_code_admin']) -> gift_code_adminTranslator: ...
 
 
 @overload

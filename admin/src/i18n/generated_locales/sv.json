@@ -31,6 +31,15 @@
     "common": {
         "todo": "should really add some translation for the admin interface too"
     },
+    "gift_code_admin": {
+        "errors": {
+            "cancel_cancelled": "Presentkoden är redan makulerad.",
+            "cancel_expired": "Presentkoden har gått ut och kan inte makuleras.",
+            "cancel_note_required": "En anteckning krävs för att makulera en presentkod.",
+            "cancel_note_too_long": "Anteckningen får vara högst {{max}} tecken.",
+            "cancel_redeemed": "Presentkoden har redan lösts in och kan inte makuleras."
+        }
+    },
     "member_quizzes": {
         "error_loading": "Kunde inte ladda quiz-statistik",
         "loading": "Laddar...",
