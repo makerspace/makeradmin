@@ -25,7 +25,6 @@
         receiver: "Receiver",
         redeemed_by: "Redeemed by",
         redeemed_at: "Redeemed",
-        created_at: "Created",
     },
     list: {
         title: "Gift codes",
@@ -37,7 +36,8 @@
         all_statuses: "All statuses",
         empty: "No gift codes found.",
         error_loading: "Could not load the gift codes.",
-        summary: "{{total}} gift codes, page {{page}} of {{last_page}}",
+        summary_one: "{{total}} gift code, page {{page}} of {{last_page}}",
+        summary_other: "{{total}} gift codes, page {{page}} of {{last_page}}",
         previous: "Previous",
         next: "Next",
     },
@@ -45,6 +45,7 @@
         title: "Gift code",
         back: "All gift codes",
         error_loading: "Could not load the gift code.",
+        not_found: "The gift code was not found.",
         source: "Source",
         stripe_payment: "Stripe payment",
         buyer_email: "Buyer email",
@@ -56,6 +57,10 @@
         cancelled_at: "Cancelled at",
         note: "Note",
         none: "None",
+    },
+    sources: {
+        campaign: "Campaign",
+        admin: "Admin",
     },
     cancel: {
         button: "Cancel this code",

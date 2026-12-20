@@ -5,6 +5,7 @@ import {
     cancelNoteProblem,
     cancelRefusalKey,
     formatAmount,
+    isGiftCodeId,
     MAX_CANCEL_NOTE_LENGTH,
     PAGE_SIZE,
     personName,
@@ -91,15 +92,9 @@ describe("cancelNoteProblem", () => {
 
 describe("cancelRefusalKey", () => {
     it("maps each refusal the API sends to its text", () => {
-        expect(cancelRefusalKey("gift_code_redeemed")).toBe(
-            "errors.cancel_redeemed",
-        );
-        expect(cancelRefusalKey("gift_code_cancelled")).toBe(
-            "errors.cancel_cancelled",
-        );
-        expect(cancelRefusalKey("gift_code_expired")).toBe(
-            "errors.cancel_expired",
-        );
+        expect(cancelRefusalKey("redeemed")).toBe("errors.cancel_redeemed");
+        expect(cancelRefusalKey("cancelled")).toBe("errors.cancel_cancelled");
+        expect(cancelRefusalKey("expired")).toBe("errors.cancel_expired");
         expect(cancelRefusalKey("required")).toBe(
             "errors.cancel_note_required",
         );
@@ -136,5 +131,31 @@ describe("personName", () => {
         expect(personName("Åsa", "Öberg")).toBe("Åsa Öberg");
         expect(personName("Åsa", null)).toBe("Åsa");
         expect(personName(null, null)).toBe("");
+    });
+});
+
+describe("isGiftCodeId", () => {
+    it("accepts a number written with digits", () => {
+        for (const id of ["1", "12", "007", "2147483647"]) {
+            expect(isGiftCodeId(id)).toBe(true);
+        }
+    });
+
+    it("refuses everything else, such as a code pasted into the address", () => {
+        for (const id of [
+            undefined,
+            "",
+            " ",
+            "GIFT-AB12-CD34",
+            "GIFTAB12CD34",
+            "12abc",
+            "1.5",
+            "-3",
+            "1 2",
+            "١٢",
+            "1".repeat(11),
+        ]) {
+            expect(isGiftCodeId(id)).toBe(false);
+        }
     });
 });

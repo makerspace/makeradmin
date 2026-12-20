@@ -46,7 +46,6 @@
         "columns": {
             "buyer": "Buyer",
             "code": "Code",
-            "created_at": "Created",
             "giver": "Giver",
             "package": "Package",
             "price_paid": "Price paid",
@@ -64,6 +63,7 @@
             "created_at": "Created",
             "error_loading": "Could not load the gift code.",
             "none": "None",
+            "not_found": "The gift code was not found.",
             "note": "Note",
             "order": "Order",
             "redeemed_at": "Redeemed at",
@@ -90,7 +90,8 @@
             "search_label": "Search",
             "search_placeholder": "Code, buyer, giver or receiver name, or buyer email",
             "status_label": "Status",
-            "summary": "{{total}} gift codes, page {{page}} of {{last_page}}",
+            "summary_one": "{{total}} gift code, page {{page}} of {{last_page}}",
+            "summary_other": "{{total}} gift codes, page {{page}} of {{last_page}}",
             "title": "Gift codes"
         },
         "loading": "Loading...",
@@ -122,6 +123,10 @@
                 "valid": "Still valid",
                 "valid_description": "Valid until the date or later."
             }
+        },
+        "sources": {
+            "admin": "Admin",
+            "campaign": "Campaign"
         },
         "status": {
             "active": "Active",

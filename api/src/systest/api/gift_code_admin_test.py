@@ -86,11 +86,11 @@ class GiftCodeAdminApiTest(GiftCodeTestData, ApiTest):
         cls.edit_member_id = int(edit_member.member_id)
 
     def cancel(self, gift_code_id: int, note: Any = "Refunded in Stripe", **kwargs: Any):
-        return self.post(f"/webshop/gift-code/{gift_code_id}/cancel", {"note": note}, **kwargs)
+        return self.post(f"/webshop/gift_code/{gift_code_id}/cancel", {"note": note}, **kwargs)
 
     def search(self, token: Optional[str] = None, **body: Any):
         """The list: search, filter, sort and paging are in the body, so a code is never in the address."""
-        return self.post("/webshop/gift-code/search", body, token=token or self.view_token)
+        return self.post("/webshop/gift_code/search", body, token=token or self.view_token)
 
     def list_by_prefix(self, search: Optional[str] = None, **params: Any) -> list[dict[str, Any]]:
         params["search"] = search or self.prefix
@@ -102,10 +102,10 @@ class GiftCodeAdminApiTest(GiftCodeTestData, ApiTest):
     def test_list_read_and_reports_need_webshop_and_cancel_needs_webshop_edit(self) -> None:
         gift_code = self.add_code()
         routes = [
-            ("post", "/webshop/gift-code/search"),
-            ("get", f"/webshop/gift-code/{gift_code.id}"),
-            ("get", "/webshop/gift-code/report/unused?date=2026-12-31"),
-            ("get", "/webshop/gift-code/report/lab-access-over-limit"),
+            ("post", "/webshop/gift_code/search"),
+            ("get", f"/webshop/gift_code/{gift_code.id}"),
+            ("get", "/webshop/gift_code/report/unused?date=2026-12-31"),
+            ("get", "/webshop/gift_code/report/lab_access_over_limit"),
         ]
         for method, url in routes:
             with self.subTest(url=url):
@@ -123,11 +123,11 @@ class GiftCodeAdminApiTest(GiftCodeTestData, ApiTest):
         others = [u for u in SERVICE_USERS if u.id != TEST_SERVICE_USER_ID]
         self.assertIn("multiaccess-program", [u.name for u in others])
         routes = [
-            ("post", "/webshop/gift-code/search", None),
-            ("get", f"/webshop/gift-code/{gift_code.id}", None),
-            ("post", f"/webshop/gift-code/{gift_code.id}/cancel", {"note": "Refunded"}),
-            ("get", "/webshop/gift-code/report/unused?date=2026-12-31", None),
-            ("get", "/webshop/gift-code/report/lab-access-over-limit", None),
+            ("post", "/webshop/gift_code/search", None),
+            ("get", f"/webshop/gift_code/{gift_code.id}", None),
+            ("post", f"/webshop/gift_code/{gift_code.id}/cancel", {"note": "Refunded"}),
+            ("get", "/webshop/gift_code/report/unused?date=2026-12-31", None),
+            ("get", "/webshop/gift_code/report/lab_access_over_limit", None),
         ]
         for service_user in others:
             access_token = db_session.query(AccessToken).filter_by(user_id=service_user.id).one_or_none()
@@ -152,18 +152,18 @@ class GiftCodeAdminApiTest(GiftCodeTestData, ApiTest):
     def test_the_test_service_user_may_use_the_routes(self) -> None:
         gift_code = self.add_code()
 
-        self.post("/webshop/gift-code/search", {}).expect(200)
-        self.get(f"/webshop/gift-code/{gift_code.id}").expect(200, data__id=gift_code.id)
-        self.get("/webshop/gift-code/report/lab-access-over-limit").expect(200)
+        self.post("/webshop/gift_code/search", {}).expect(200)
+        self.get(f"/webshop/gift_code/{gift_code.id}").expect(200, data__id=gift_code.id)
+        self.get("/webshop/gift_code/report/lab_access_over_limit").expect(200)
 
     def test_a_code_is_never_taken_from_the_address(self) -> None:
         gift_code = self.add_code()
 
         # There is no list by GET, so a client that still sends the search that way gets nothing.
-        self.get("/webshop/gift-code", dict(search=gift_code.code), token=self.view_token).expect(404)
+        self.get("/webshop/gift_code", dict(search=gift_code.code), token=self.view_token).expect(404)
         # The search refuses a query string, and does not repeat it.
         response = self.request(
-            "post", "/webshop/gift-code/search", token=self.view_token, params=dict(search=gift_code.code), json={}
+            "post", "/webshop/gift_code/search", token=self.view_token, params=dict(search=gift_code.code), json={}
         ).expect(400, what="query_string")
         self.assertNotIn(gift_code.code, response.response.text)
 
@@ -249,17 +249,29 @@ class GiftCodeAdminApiTest(GiftCodeTestData, ApiTest):
         self.search(sort_by=5).expect(422, fields="sort_by")
         self.search(search={"code": gift_code.code}).expect(422, fields="search")
 
+    def test_a_bad_status_order_or_paging_value_is_refused_without_repeating_it(self) -> None:
+        gift_code = self.add_code()
+
+        for name in ("status", "sort_order", "page", "page_size"):
+            for value in (gift_code.code, "GIFT-AB12-CD34", "åäö", "x" * 300, {"code": gift_code.code}):
+                with self.subTest(name=name, value=str(value)[:20]):
+                    response = self.search(**{name: value}).expect(422, fields=name, what="bad_value")
+                    self.assertNotIn(gift_code.code, response.response.text)
+                    self.assertNotIn("AB12", response.response.text)
+                    self.assertNotIn("åäö", response.response.text)
+                    self.assertNotIn("xxxx", response.response.text)
+
     def test_read_one_code_and_an_unknown_one(self) -> None:
         gift_code = self.add_code(note="Gift for Rik")
 
-        self.get(f"/webshop/gift-code/{gift_code.id}", token=self.view_token).expect(
+        self.get(f"/webshop/gift_code/{gift_code.id}", token=self.view_token).expect(
             200,
             data__id=gift_code.id,
             data__code=gift_code.code,
             data__note="Gift for Rik",
             data__product_name=self.product.name,
         )
-        self.get(f"/webshop/gift-code/{gift_code.id + 1000000}", token=self.view_token).expect(404)
+        self.get(f"/webshop/gift_code/{gift_code.id + 1000000}", token=self.view_token).expect(404)
 
     # Cancel
 
@@ -317,7 +329,7 @@ class GiftCodeAdminApiTest(GiftCodeTestData, ApiTest):
         expired = self.add_code(valid_until=self.date(-3))
         later = self.add_code(valid_until=self.date(3))
 
-        self.cancel(expired.id, token=self.edit_token).expect(422, what="gift_code_expired")
+        self.cancel(expired.id, token=self.edit_token).expect(422, what="expired")
         self.cancel(later.id, token=self.edit_token).expect(200)
 
         self.assertEqual(GiftCode.Status.active, self.stored(expired.id).status)
@@ -328,7 +340,7 @@ class GiftCodeAdminApiTest(GiftCodeTestData, ApiTest):
         for note in ("", "   "):
             with self.subTest(note=note):
                 self.cancel(gift_code.id, note, token=self.edit_token).expect(422, what="required")
-        self.post(f"/webshop/gift-code/{gift_code.id}/cancel", {}, token=self.edit_token).expect(400, what="required")
+        self.post(f"/webshop/gift_code/{gift_code.id}/cancel", {}, token=self.edit_token).expect(400, what="required")
         self.assertEqual(GiftCode.Status.active, self.stored(gift_code.id).status)
 
     def test_a_note_that_is_not_text_is_refused_and_nothing_is_stored(self) -> None:
@@ -364,9 +376,9 @@ class GiftCodeAdminApiTest(GiftCodeTestData, ApiTest):
 
         self.assertEqual(datetime(2001, 12, 31, 22, 59, 59), self.stored(gift_code.id).cancelled_at)
         # It was cancelled before the end of 31 December, so it was not unused at the end of that day.
-        report = self.get("/webshop/gift-code/report/unused", dict(date="2001-12-31"), token=self.view_token).data
+        report = self.get("/webshop/gift_code/report/unused", dict(date="2001-12-31"), token=self.view_token).data
         self.assertNotIn(gift_code.id, [c["id"] for c in report["valid"]["codes"] + report["expired"]["codes"]])
-        report = self.get("/webshop/gift-code/report/unused", dict(date="2001-12-30"), token=self.view_token).data
+        report = self.get("/webshop/gift_code/report/unused", dict(date="2001-12-30"), token=self.view_token).data
         self.assertIn(gift_code.id, [c["id"] for c in report["valid"]["codes"]])
 
     def test_the_longest_note_is_stored_and_a_longer_one_is_refused(self) -> None:
@@ -402,7 +414,7 @@ class GiftCodeAdminApiTest(GiftCodeTestData, ApiTest):
         )
         self.add_code(created_at=datetime(2002, 1, 1))
 
-        report = self.get("/webshop/gift-code/report/unused", dict(date=day), token=self.view_token).expect(200).data
+        report = self.get("/webshop/gift_code/report/unused", dict(date=day), token=self.view_token).expect(200).data
 
         self.assertEqual(day, report["date"])
         mine = lambda group: [c for c in report[group]["codes"] if c["code"].startswith(self.prefix)]
@@ -414,8 +426,30 @@ class GiftCodeAdminApiTest(GiftCodeTestData, ApiTest):
         self.assertEqual((1, "400.00"), (report["expired"]["count"], report["expired"]["total_price_paid"]))
 
     def test_unused_report_needs_a_valid_date(self) -> None:
-        self.get("/webshop/gift-code/report/unused", token=self.view_token).expect(400)
-        self.get("/webshop/gift-code/report/unused", dict(date="31/12/2026"), token=self.view_token).expect(422)
+        self.get("/webshop/gift_code/report/unused", token=self.view_token).expect(400)
+        self.get("/webshop/gift_code/report/unused", dict(date="31/12/2026"), token=self.view_token).expect(422)
+
+    def test_a_bad_report_date_is_not_repeated_in_the_error(self) -> None:
+        gift_code = self.add_code()
+
+        for value in (gift_code.code, "GIFT-AB12-CD34", "åäö", "x" * 300):
+            with self.subTest(value=value[:20]):
+                response = self.get("/webshop/gift_code/report/unused", dict(date=value), token=self.view_token)
+                response.expect(422, fields="date", what="bad_value")
+                self.assertNotIn("AB12", response.response.text)
+                self.assertNotIn("åäö", response.response.text)
+                self.assertNotIn("xxxx", response.response.text)
+
+    def test_the_unused_report_does_not_send_the_note(self) -> None:
+        self.add_code(created_at=datetime(2001, 11, 1), valid_until=date(2999, 1, 1), note="Refund to anna@example.com")
+
+        response = self.get("/webshop/gift_code/report/unused", dict(date="2001-12-31"), token=self.view_token)
+
+        report = response.expect(200).data
+        self.assertTrue(report["valid"]["codes"])
+        for code in report["valid"]["codes"] + report["expired"]["codes"]:
+            self.assertNotIn("note", code)
+        self.assertNotIn("anna@example.com", response.response.text)
 
     def redeem_with_order(self, member: Member, days: int, redeemed_at: datetime, **kwargs: Any) -> GiftCode:
         """A redeemed code and the order the redemption made, which gave `days` of lab access."""
@@ -442,7 +476,7 @@ class GiftCodeAdminApiTest(GiftCodeTestData, ApiTest):
         return self.add_code(**values)
 
     def lab_access_report(self) -> dict[int, dict[str, Any]]:
-        report = self.get("/webshop/gift-code/report/lab-access-over-limit", token=self.view_token).expect(200).data
+        report = self.get("/webshop/gift_code/report/lab_access_over_limit", token=self.view_token).expect(200).data
         return {m["member_id"]: m for m in report["members"]}
 
     def test_members_with_more_than_365_days_of_lab_access_in_the_last_12_months(self) -> None:
@@ -468,7 +502,7 @@ class GiftCodeAdminApiTest(GiftCodeTestData, ApiTest):
         by_member = self.lab_access_report()
 
         self.assertEqual(
-            365, self.get("/webshop/gift-code/report/lab-access-over-limit", token=self.view_token).data["limit_days"]
+            365, self.get("/webshop/gift_code/report/lab_access_over_limit", token=self.view_token).data["limit_days"]
         )
         self.assertEqual(400, by_member[over.member_id]["lab_access_days"])
         self.assertEqual(2, by_member[over.member_id]["gift_code_count"])

@@ -1,7 +1,7 @@
 import React from "react";
 import { useTranslation } from "../i18n/hooks";
 import { Link } from "react-router-dom";
-import { GiftCode } from "./giftCodes";
+import { GiftCode, GiftCodeSearchResult } from "./giftCodes";
 
 /** Refunding in Stripe does not touch the gift code, so the admin has to cancel it as well. */
 export const StripeRefundReminder = () => {
@@ -10,6 +10,25 @@ export const StripeRefundReminder = () => {
         <div className="uk-alert uk-alert-warning" data-uk-alert>
             <p>{t("reminder")}</p>
         </div>
+    );
+};
+
+/** "1 gift code, page 1 of 1", with the singular for one. */
+export const ListSummary = ({
+    result,
+}: {
+    result: Pick<GiftCodeSearchResult, "total" | "page" | "last_page">;
+}) => {
+    const { t } = useTranslation("gift_code_admin");
+    return (
+        <>
+            {t("list.summary", {
+                count: result.total,
+                total: result.total,
+                page: result.page,
+                last_page: result.last_page,
+            })}
+        </>
     );
 };
 

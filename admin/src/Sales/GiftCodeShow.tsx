@@ -1,5 +1,5 @@
 import { useTranslation } from "../i18n/hooks";
-import { FormEvent, ReactNode, useState } from "react";
+import React, { FormEvent, ReactNode, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import DateTimeShow from "../Components/DateTimeShow";
 import { post } from "../gateway";
@@ -12,6 +12,7 @@ import {
     cancelRefusalKey,
     formatAmount,
     GiftCode,
+    isGiftCodeId,
     MAX_CANCEL_NOTE_LENGTH,
     personName,
 } from "./giftCodes";
@@ -83,7 +84,7 @@ const CancelForm = ({
         setSending(true);
         try {
             const response = await post({
-                url: `/webshop/gift-code/${giftCode.id}/cancel`,
+                url: `/webshop/gift_code/${giftCode.id}/cancel`,
                 data: { note },
                 expectedDataStatus: "ok",
                 // The API refuses with 422 and a `what` code when the code cannot be cancelled.
@@ -156,18 +157,35 @@ const CancelForm = ({
     );
 };
 
-export default function GiftCodeShow() {
+const BackToList = () => {
     const { t } = useTranslation("gift_code_admin");
-    const { id } = useParams();
-    const { data, isLoading, error, refresh } = useJson<GiftCode>({
-        url: `/webshop/gift-code/${id}`,
-    });
-
-    const back = (
+    return (
         <p>
             <Link to="/sales/gift-code">{t("detail.back")}</Link>
         </p>
     );
+};
+
+const NotFound = () => {
+    const { t } = useTranslation("gift_code_admin");
+    return (
+        <div className="uk-margin-top">
+            <h2>{t("detail.title")}</h2>
+            <BackToList />
+            <div className="uk-alert uk-alert-danger">
+                {t("detail.not_found")}
+            </div>
+        </div>
+    );
+};
+
+const GiftCodeDetail = ({ id }: { id: string }) => {
+    const { t } = useTranslation("gift_code_admin");
+    const { data, isLoading, error, refresh } = useJson<GiftCode>({
+        url: `/webshop/gift_code/${id}`,
+    });
+
+    const back = <BackToList />;
 
     if (isLoading && !data) {
         return (
@@ -214,7 +232,9 @@ export default function GiftCodeShow() {
                     <Row title={t("columns.price_paid")}>
                         {formatAmount(data.price_paid)} kr
                     </Row>
-                    <Row title={t("detail.source")}>{data.source}</Row>
+                    <Row title={t("detail.source")}>
+                        {t(`sources.${data.source}`)}
+                    </Row>
                     <Row title={t("detail.stripe_payment")}>
                         {data.stripe_payment_id ?? t("detail.none")}
                     </Row>
@@ -288,4 +308,9 @@ export default function GiftCodeShow() {
             <CancelForm giftCode={data} onDone={refresh} />
         </div>
     );
+};
+
+export default function GiftCodeShow() {
+    const { id } = useParams();
+    return isGiftCodeId(id) ? <GiftCodeDetail id={id} /> : <NotFound />;
 }

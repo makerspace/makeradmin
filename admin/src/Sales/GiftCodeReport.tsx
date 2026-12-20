@@ -107,7 +107,7 @@ const UnusedOnDate = () => {
         let current = true;
         setLoading(true);
         get({
-            url: "/webshop/gift-code/report/unused",
+            url: "/webshop/gift_code/report/unused",
             params: { date },
             errorMessage: "Error when getting the gift code report:",
         })
@@ -195,7 +195,7 @@ const UnusedOnDate = () => {
 const LabAccessOverLimit = () => {
     const { t } = useTranslation("gift_code_admin");
     const { data, isLoading, error } = useJson<LabAccessReport>({
-        url: "/webshop/gift-code/report/lab-access-over-limit",
+        url: "/webshop/gift_code/report/lab_access_over_limit",
     });
 
     return (

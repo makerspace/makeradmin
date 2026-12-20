@@ -34,19 +34,18 @@
     "gift_code_admin": {
         "cancel": {
             "abort": "Behåll koden",
-            "button": "Makulera koden",
-            "explanation": "En makulerad kod kan inte längre lösas in. Det går inte att ångra.",
-            "heading": "Makulera presentkod",
+            "button": "Annullera koden",
+            "explanation": "En annullerad kod kan inte längre lösas in. Det går inte att ångra.",
+            "heading": "Annullera presentkod",
             "note_hint": "Anteckningen sparas tillsammans med koden. En återbetalning i Stripe är en vanlig orsak.",
-            "note_label": "Varför makuleras koden?",
-            "only_active": "Bara en aktiv kod som inte har gått ut kan makuleras.",
-            "submit": "Makulera koden",
-            "success": "Presentkoden är makulerad."
+            "note_label": "Varför annulleras koden?",
+            "only_active": "Bara en aktiv kod som inte har gått ut kan annulleras.",
+            "submit": "Annullera koden",
+            "success": "Presentkoden är annullerad."
         },
         "columns": {
             "buyer": "Köpare",
             "code": "Kod",
-            "created_at": "Skapad",
             "giver": "Givare",
             "package": "Paket",
             "price_paid": "Betalat pris",
@@ -59,11 +58,12 @@
         "detail": {
             "back": "Alla presentkoder",
             "buyer_email": "Köparens e-post",
-            "cancelled_at": "Makulerad",
-            "cancelled_by": "Makulerad av",
+            "cancelled_at": "Annullerad",
+            "cancelled_by": "Annullerad av",
             "created_at": "Skapad",
             "error_loading": "Det gick inte att hämta presentkoden.",
             "none": "Ingen",
+            "not_found": "Presentkoden hittades inte.",
             "note": "Anteckning",
             "order": "Order",
             "redeemed_at": "Inlöst",
@@ -73,11 +73,11 @@
             "title": "Presentkod"
         },
         "errors": {
-            "cancel_cancelled": "Presentkoden är redan makulerad.",
-            "cancel_expired": "Presentkoden har gått ut och kan inte makuleras.",
-            "cancel_note_required": "En anteckning krävs för att makulera en presentkod.",
+            "cancel_cancelled": "Presentkoden är redan annullerad.",
+            "cancel_expired": "Presentkoden har gått ut och kan inte annulleras.",
+            "cancel_note_required": "En anteckning krävs för att annullera en presentkod.",
             "cancel_note_too_long": "Anteckningen får vara högst {{max}} tecken.",
-            "cancel_redeemed": "Presentkoden har redan lösts in och kan inte makuleras."
+            "cancel_redeemed": "Presentkoden har redan lösts in och kan inte annulleras."
         },
         "list": {
             "all_statuses": "Alla statusar",
@@ -90,11 +90,12 @@
             "search_label": "Sök",
             "search_placeholder": "Kod, namn på köpare, givare eller mottagare, eller köparens e-post",
             "status_label": "Status",
-            "summary": "{{total}} presentkoder, sida {{page}} av {{last_page}}",
+            "summary_one": "{{total}} presentkod, sida {{page}} av {{last_page}}",
+            "summary_other": "{{total}} presentkoder, sida {{page}} av {{last_page}}",
             "title": "Presentkoder"
         },
         "loading": "Laddar...",
-        "reminder": "Om du återbetalar ett köp av en presentkod i Stripe ska du också makulera presentkoden här. Återbetalningen i Stripe makulerar den inte, och koden kan fortfarande lösas in.",
+        "reminder": "Om du återbetalar ett köp av en presentkod i Stripe ska du också annullera presentkoden här. Återbetalningen i Stripe annullerar den inte, och koden kan fortfarande lösas in.",
         "report": {
             "back": "Alla presentkoder",
             "lab_access": {
@@ -111,7 +112,7 @@
                 "codes_one": "{{count}} kod",
                 "codes_other": "{{count}} koder",
                 "date_label": "Datum",
-                "description": "Koder som fanns vid slutet av datumet och som då inte hade lösts in eller makulerats. Koderna kan ha lösts in eller makulerats sedan dess.",
+                "description": "Koder som fanns vid slutet av datumet och som då inte hade lösts in eller annullerats. Koderna kan ha lösts in eller annullerats sedan dess.",
                 "empty": "Inga koder.",
                 "error_loading": "Det gick inte att hämta rapporten.",
                 "expired": "Utgångna",
@@ -123,9 +124,13 @@
                 "valid_description": "Giltiga till och med datumet eller senare."
             }
         },
+        "sources": {
+            "admin": "Administratör",
+            "campaign": "Kampanj"
+        },
         "status": {
             "active": "Aktiv",
-            "cancelled": "Makulerad",
+            "cancelled": "Annullerad",
             "expired": "Utgången",
             "redeemed": "Inlöst"
         }

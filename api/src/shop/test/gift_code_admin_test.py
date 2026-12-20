@@ -1,5 +1,6 @@
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from logging import DEBUG
 from typing import Any, Optional
 from unittest.mock import patch
 
@@ -8,8 +9,18 @@ import shop.models
 from core.service_users import SERVICE_USERS, TEST_SERVICE_USER_ID
 from flask import g
 from membership.models import Member
+from service.api_definition import Arg
 from service.db import db_session
-from service.error import BadRequest, Forbidden, NotFound, UnprocessableEntity
+from service.error import (
+    GENERIC_500_ERROR_MESSAGE,
+    BadRequest,
+    Forbidden,
+    InternalServerError,
+    NotFound,
+    UnprocessableEntity,
+    error_handler_api,
+)
+from service.logging import logger
 from shop.gift_code_admin import (
     GIFT_CODE_CANCELLED,
     GIFT_CODE_EXPIRED,
@@ -18,6 +29,7 @@ from shop.gift_code_admin import (
     admin_users_only,
     cancel_gift_code,
     gift_code_entity,
+    iso_day,
     local_midnight_as_utc,
     members_over_lab_access_limit,
     never_in_the_address,
@@ -26,6 +38,7 @@ from shop.gift_code_admin import (
     unused_on_date,
 )
 from shop.models import GiftCode, ProductAction, Transaction, TransactionAction, TransactionContent
+from sqlalchemy.exc import DataError, OperationalError
 from test_aid.test_base import FlaskTestBase
 
 TODAY = date(2027, 1, 20)
@@ -271,6 +284,105 @@ class GiftCodeListTest(GiftCodeAdminTestBase):
             gift_code_entity.read(gift_code.id + 1000)
 
 
+class GiftCodeSearchErrorTest(GiftCodeAdminTestBase):
+    """What happens to the search terms when the search fails or its arguments are wrong."""
+
+    CODE = "GIFT-AB12-CD34"
+
+    def search_fails(self, error: Exception) -> tuple[Exception, str]:
+        """Run a search for the code while the database fails, and return what was raised and everything logged."""
+        with patch("sqlalchemy.orm.Query.count", side_effect=error):
+            with self.assertLogs(logger, DEBUG) as logs:
+                with self.app.test_request_context():
+                    with self.assertRaises(InternalServerError) as cm:
+                        gift_code_entity.list(
+                            sort_by=None, sort_order=None, search=self.CODE, status=None, page_size=None, page=None
+                        )
+                    # What the API does with the error it was given: it is logged only when the error asks for it.
+                    error_handler_api(cm.exception)
+        return cm.exception, "\n".join(logs.output)
+
+    def test_a_database_error_during_a_search_does_not_log_or_return_the_search_terms(self) -> None:
+        statement = "SELECT gift_code.id FROM gift_code WHERE gift_code.code LIKE %(code_1)s"
+        params = {"code_1": "%GIFTAB12CD34%", "name": "%GIFT-AB12-CD34%"}
+        errors = (
+            OperationalError(statement, params, Exception(2013, "Lost connection to MySQL server")),
+            DataError(statement, params, Exception(1366, "Incorrect string value")),
+        )
+        for error in errors:
+            with self.subTest(error=type(error).__name__):
+                # The error as SQLAlchemy writes it does carry the terms, which is what the test guards against.
+                self.assertIn("AB12", str(error))
+
+                raised, logged = self.search_fails(error)
+
+                self.assertIn(type(error).__name__, logged)
+                for text in (logged, str(raised), repr(raised), str(raised.message)):
+                    self.assertNotIn("AB12", text)
+                    self.assertNotIn("GIFT", text)
+                self.assertEqual(GENERIC_500_ERROR_MESSAGE, raised.message)
+                self.assertEqual(500, raised.code)
+                self.assertIsNone(raised.__cause__)
+
+    def test_a_database_error_while_reading_a_page_is_handled_the_same_way(self) -> None:
+        self.add_code(self.CODE)
+        error = OperationalError("SELECT ... LIKE %(code_1)s", {"code_1": "%GIFTAB12CD34%"}, Exception(2013, "Lost"))
+
+        with patch("sqlalchemy.orm.Query.all", side_effect=error):
+            with self.assertRaises(InternalServerError) as cm:
+                gift_code_entity.list(
+                    sort_by=None, sort_order=None, search=self.CODE, status=None, page_size=None, page=None
+                )
+
+        self.assertNotIn("AB12", repr(cm.exception))
+
+    def fill(self, arguments: Any, **sent: Any) -> dict[str, Any]:
+        """What the route is given for the arguments of a request, or the error the request is answered with."""
+        kwargs: dict[str, Any] = {}
+        with self.app.test_request_context(json=sent):
+            Arg.fill_args(Arg.get_args(arguments), kwargs)
+        return kwargs
+
+    def test_a_bad_value_for_status_order_or_paging_is_refused_without_repeating_it(self) -> None:
+        sent = ("GIFT-AB12-CD34", "GIFTAB12CD34", "ågift-ab12", "x" * 300)
+        for name in ("status", "sort_order", "page", "page_size"):
+            for value in sent + (-1, "1.5", {"code": "GIFT-AB12-CD34"}, ["GIFT-AB12-CD34"]):
+                with self.subTest(name=name, value=str(value)[:20]):
+                    with self.assertRaises(UnprocessableEntity) as cm:
+                        self.fill(gift_code_entity.list, **{name: value})
+                    for text in (str(cm.exception.message), repr(cm.exception)):
+                        self.assertNotIn("AB12", text)
+                        self.assertNotIn("ågift", text)
+                        self.assertNotIn("xxxx", text)
+                    self.assertEqual(name, cm.exception.fields)
+                    self.assertEqual("bad_value", cm.exception.what)
+
+    def test_the_allowed_values_for_status_order_and_paging_are_still_accepted(self) -> None:
+        for status in ("active", "redeemed", "cancelled"):
+            self.assertEqual(status, self.fill(gift_code_entity.list, status=status)["status"])
+        for order in ("asc", "desc"):
+            self.assertEqual(order, self.fill(gift_code_entity.list, sort_order=order)["sort_order"])
+        arguments = self.fill(gift_code_entity.list, page="2", page_size=0)
+        self.assertEqual((2, 0), (arguments["page"], arguments["page_size"]))
+        with self.assertRaises(UnprocessableEntity):
+            self.fill(gift_code_entity.list, page=0)
+        with self.assertRaises(UnprocessableEntity):
+            self.fill(gift_code_entity.list, page_size=-1)
+
+    def test_a_bad_report_date_is_refused_without_repeating_it(self) -> None:
+        def report(date: Any = Arg(iso_day)) -> Any:
+            return date
+
+        for value in ("GIFT-AB12-CD34", "31/12/2026", "", "2026-13-01", 20261231, {"code": "GIFT-AB12-CD34"}):
+            with self.subTest(value=str(value)):
+                with self.assertRaises(UnprocessableEntity) as cm:
+                    self.fill(report, date=value)
+                self.assertNotIn("AB12", str(cm.exception.message))
+                self.assertNotIn("31/12", str(cm.exception.message))
+                self.assertNotIn("2026", str(cm.exception.message))
+        self.assertEqual(date(2026, 12, 31), self.fill(report, date="2026-12-31")["date"])
+
+
 class GiftCodeCancelTest(GiftCodeAdminTestBase):
     def setUp(self) -> None:
         super().setUp()
@@ -445,7 +557,7 @@ class GiftCodeCancelTest(GiftCodeAdminTestBase):
 
 class RouteGuardTest(GiftCodeAdminTestBase):
     def call(self, guard: Any, user_id: Optional[int] = 17, query: str = "") -> str:
-        with self.app.test_request_context(f"/gift-code{query}"):
+        with self.app.test_request_context(f"/gift_code{query}"):
             g.user_id = user_id
             return guard(lambda: "reached")()
 
@@ -570,6 +682,17 @@ class UnusedOnDateTest(GiftCodeAdminTestBase):
         report = unused_on_date(self.DAY)
 
         self.assertEqual(0, report["valid"]["count"] + report["expired"]["count"])
+
+    def test_the_codes_in_the_report_do_not_carry_the_note(self) -> None:
+        self.add_code("GIFT-NOTE", created_at=datetime(2026, 12, 1, 10, 0, 0), note="Refund to anna@example.com")
+
+        report = unused_on_date(date(2026, 12, 31))
+
+        for group in ("valid", "expired"):
+            for code in report[group]["codes"]:
+                self.assertNotIn("note", code)
+        self.assertEqual(1, report["valid"]["count"] + report["expired"]["count"])
+        self.assertNotIn("anna@example.com", str(report))
 
     def test_the_codes_in_the_report_have_the_package_buyer_and_valid_until(self) -> None:
         self.add_code(

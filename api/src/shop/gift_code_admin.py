@@ -22,12 +22,21 @@ from core.service_users import TEST_SERVICE_USER_ID
 from flask import g, request
 from i18n.locales import translate
 from membership.models import Member
-from service.api_definition import BAD_VALUE, REQUIRED, Arg, Enum, natural0, natural1
+from service.api_definition import BAD_VALUE, REQUIRED, Arg
 from service.config import get_makerspace_local_timezone
 from service.db import db_session
 from service.entity import ASC, DESC, Entity
-from service.error import BadRequest, Forbidden, NotFound, UnprocessableEntity
+from service.error import (
+    GENERIC_500_ERROR_MESSAGE,
+    BadRequest,
+    Forbidden,
+    InternalServerError,
+    NotFound,
+    UnprocessableEntity,
+)
+from service.logging import logger
 from sqlalchemy import and_, func, or_
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import aliased
 
 from shop.models import (
@@ -45,9 +54,9 @@ MAX_CANCEL_NOTE_LENGTH = 1000
 LAB_ACCESS_LIMIT_DAYS = 365
 
 # What the client can tell apart without reading the message.
-GIFT_CODE_REDEEMED = "gift_code_redeemed"
-GIFT_CODE_CANCELLED = "gift_code_cancelled"
-GIFT_CODE_EXPIRED = "gift_code_expired"
+GIFT_CODE_REDEEMED = "redeemed"
+GIFT_CODE_CANCELLED = "cancelled"
+GIFT_CODE_EXPIRED = "expired"
 
 redeemer = aliased(Member)
 canceller = aliased(Member)
@@ -88,6 +97,43 @@ def text_only(value: Any) -> str:
     if not isinstance(value, str):
         raise ValueError("Must be text.")
     return value
+
+
+def one_of(*allowed: str) -> Callable[[Any], str]:
+    """
+    One of the strings in `allowed`. The shared `Enum` repeats a value that is not allowed in its error, and the error
+    goes back in the response. Here a value may be a code that was pasted into the wrong field.
+    """
+
+    def convert(value: Any) -> str:
+        if not isinstance(value, str) or value not in allowed:
+            raise ValueError("Not one of the allowed values.")
+        return value
+
+    return convert
+
+
+def whole_number(minimum: int) -> Callable[[Any], int]:
+    """A whole number of `minimum` or more, without repeating what was sent in the error, as `one_of`."""
+
+    def convert(value: Any) -> int:
+        try:
+            number = int(value)
+        except (TypeError, ValueError):
+            raise ValueError("Must be a whole number.") from None
+        if number < minimum:
+            raise ValueError(f"Must be {minimum} or more.")
+        return number
+
+    return convert
+
+
+def iso_day(value: Any) -> date:
+    """A date written as YYYY-MM-DD, without repeating what was sent in the error, as `one_of`."""
+    try:
+        return date.fromisoformat(value)
+    except (TypeError, ValueError):
+        raise ValueError("Must be a date written as YYYY-MM-DD.") from None
 
 
 def admin_users_only(view: Callable[..., Any]) -> Callable[..., Any]:
@@ -157,11 +203,11 @@ class GiftCodeEntity(Entity):
     def list(
         self,
         sort_by=Arg(text_only, required=False),
-        sort_order=Arg(Enum(DESC, ASC), required=False),
+        sort_order=Arg(one_of(DESC, ASC), required=False),
         search: str = Arg(text_only, required=False),
-        status=Arg(Enum(*[s.value for s in GiftCode.Status]), required=False),
-        page_size=Arg(natural0, required=False),
-        page=Arg(natural1, required=False),
+        status=Arg(one_of(*[s.value for s in GiftCode.Status]), required=False),
+        page_size=Arg(whole_number(0), required=False),
+        page=Arg(whole_number(1), required=False),
     ):
         """
         Newest first. Every word of `search` has to match the code (typed in any case, with or without hyphens and
@@ -197,18 +243,26 @@ class GiftCodeEntity(Entity):
             column.desc() if descending else column.asc(), GiftCode.id.desc() if descending else GiftCode.id.asc()
         )
 
-        count = query.count()
         page_size = 25 if page_size is None else page_size
         page = page or 1
-        if page_size:
-            query = query.limit(page_size).offset((page - 1) * page_size)
+        try:
+            count = query.count()
+            if page_size:
+                query = query.limit(page_size).offset((page - 1) * page_size)
+            rows = query.all()
+        except SQLAlchemyError as e:
+            # The error handler for a database error logs the statement with its bound values, which are the search
+            # terms, and a term may be a code. Log what went wrong without them, and raise an error that has none.
+            reason = type(getattr(e, "orig", None)).__name__
+            logger.error(f"error when searching gift codes: {type(e).__name__} caused by {reason}")
+            raise InternalServerError(GENERIC_500_ERROR_MESSAGE) from None
 
         return dict(
             total=count,
             page=page,
             page_size=page_size,
             last_page=max(1, ceil(count / page_size)) if page_size else 1,
-            data=[self.row_to_obj(row) for row in query],
+            data=[self.row_to_obj(row) for row in rows],
         )
 
     def read(self, entity_id):
@@ -269,10 +323,14 @@ def cancel_gift_code(gift_code_id: int, note: str, cancelled_by_member_id: Optio
 
 
 def unused_group(rows: list[Any]) -> dict[str, Any]:
+    """The report has no use for the note, which may name a person, so it is not sent."""
+    codes = [gift_code_entity.row_to_obj(row) for row in rows]
+    for code in codes:
+        del code["note"]
     return dict(
         count=len(rows),
         total_price_paid=str(sum((money(row.GiftCode.price_paid) for row in rows), Decimal("0.00"))),
-        codes=[gift_code_entity.row_to_obj(row) for row in rows],
+        codes=codes,
     )
 
 

@@ -6,6 +6,7 @@ import { post } from "../gateway";
 import {
     GiftCodeLink,
     GiftCodeStatusLabels,
+    ListSummary,
     StripeRefundReminder,
 } from "./GiftCodeParts";
 import {
@@ -37,7 +38,7 @@ export default function GiftCodeList() {
         let current = true;
         setLoading(true);
         post({
-            url: "/webshop/gift-code/search",
+            url: "/webshop/gift_code/search",
             data: buildSearchBody(search, status, page),
             expectedDataStatus: "ok",
             errorMessage: "Error when searching gift codes:",
@@ -230,11 +231,7 @@ export default function GiftCodeList() {
                         </li>
                         <li className="uk-margin-small-left uk-margin-small-right">
                             <span>
-                                {t("list.summary", {
-                                    total: result.total,
-                                    page: result.page,
-                                    last_page: result.last_page,
-                                })}
+                                <ListSummary result={result} />
                             </span>
                         </li>
                         <li

@@ -1,12 +1,14 @@
 export type GiftCodeStatus = "active" | "redeemed" | "cancelled";
 
+export type GiftCodeSource = "campaign" | "admin";
+
 export const GIFT_CODE_STATUSES: GiftCodeStatus[] = [
     "active",
     "redeemed",
     "cancelled",
 ];
 
-/** A gift code as `/webshop/gift-code/search` and `/webshop/gift-code/<id>` return it. */
+/** A gift code as `/webshop/gift_code/search` and `/webshop/gift_code/<id>` return it. */
 export interface GiftCode {
     id: number;
     code: string;
@@ -15,7 +17,7 @@ export interface GiftCode {
     status: GiftCodeStatus;
     /** Derived by the server: the code is active but its last valid day has passed. */
     expired: boolean;
-    source: string;
+    source: GiftCodeSource;
     valid_until: string;
     /** An amount with two decimals, as text. */
     price_paid: string;
@@ -51,9 +53,9 @@ export interface UnusedGroup {
     total_price_paid: string;
     /**
      * The `status` and `expired` of these rows are today's, not the state on the report date, so the report does not
-     * show them.
+     * show them. The report does not send the note.
      */
-    codes: GiftCode[];
+    codes: Omit<GiftCode, "note">[];
 }
 
 export interface UnusedReport {
@@ -78,6 +80,13 @@ export interface LabAccessReport {
 }
 
 export const PAGE_SIZE = 25;
+
+/**
+ * Only a number is the id of a gift code in the address of a page. Anything else, such as a code that was pasted there,
+ * is never sent to the API.
+ */
+export const isGiftCodeId = (id: string | undefined): id is string =>
+    id !== undefined && /^\d{1,10}$/.test(id);
 
 /** What the API accepts as the length of a cancel note, counted in characters as Python counts them. */
 export const MAX_CANCEL_NOTE_LENGTH = 1000;
@@ -147,11 +156,11 @@ export const cancelRefusalKey = (
     what: string | null | undefined,
 ): CancelRefusalKey | null => {
     switch (what) {
-        case "gift_code_redeemed":
+        case "redeemed":
             return "errors.cancel_redeemed";
-        case "gift_code_cancelled":
+        case "cancelled":
             return "errors.cancel_cancelled";
-        case "gift_code_expired":
+        case "expired":
             return "errors.cancel_expired";
         case "required":
             return "errors.cancel_note_required";

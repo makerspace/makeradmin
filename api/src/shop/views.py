@@ -19,7 +19,6 @@ from service.api_definition import (
     WEBSHOP,
     WEBSHOP_EDIT,
     Arg,
-    iso_date,
 )
 from service.db import db_session
 from service.entity import OrmSingeRelation, OrmSingleSingleRelation
@@ -45,6 +44,7 @@ from shop.gift_code_admin import (
     admin_users_only,
     cancel_gift_code,
     gift_code_entity,
+    iso_day,
     members_over_lab_access_limit,
     never_in_the_address,
     text_only,
@@ -181,7 +181,7 @@ service.related_entity_routes(
 # The list is a POST because a code typed into the search must not end up in the address, which the access log writes.
 # There is no GET list, and a request to the search with a query string is refused.
 service.route(
-    "/gift-code/search",
+    "/gift_code/search",
     endpoint="GiftCode_search",
     method=POST,
     permission=WEBSHOP,
@@ -189,14 +189,14 @@ service.route(
 )(admin_users_only(never_in_the_address(gift_code_entity.list)))
 
 service.route(
-    "/gift-code/<int:entity_id>",
+    "/gift_code/<int:entity_id>",
     endpoint="GiftCode_read",
     method=GET,
     permission=WEBSHOP,
 )(admin_users_only(gift_code_entity.read))
 
 
-@service.route("/gift-code/<int:gift_code_id>/cancel", method=POST, permission=WEBSHOP_EDIT)
+@service.route("/gift_code/<int:gift_code_id>/cancel", method=POST, permission=WEBSHOP_EDIT)
 @admin_users_only
 def gift_code_cancel(gift_code_id: int, note: str = Arg(text_only)) -> Any:
     """Cancel an active gift code that has not expired. A note with the reason is required."""
@@ -205,14 +205,14 @@ def gift_code_cancel(gift_code_id: int, note: str = Arg(text_only)) -> Any:
     return cancel_gift_code(gift_code_id, note, cancelled_by)
 
 
-@service.route("/gift-code/report/unused", method=GET, permission=WEBSHOP)
+@service.route("/gift_code/report/unused", method=GET, permission=WEBSHOP)
 @admin_users_only
-def gift_code_report_unused(date: Any = Arg(iso_date)) -> Any:
+def gift_code_report_unused(date: Any = Arg(iso_day)) -> Any:
     """The gift codes that were unused on a date, split into still valid and expired, with the price paid for each."""
     return unused_on_date(date)
 
 
-@service.route("/gift-code/report/lab-access-over-limit", method=GET, permission=WEBSHOP)
+@service.route("/gift_code/report/lab_access_over_limit", method=GET, permission=WEBSHOP)
 @admin_users_only
 def gift_code_report_lab_access_over_limit() -> Any:
     """Members whose redeemed gift codes gave more than 365 days of lab access in the last 12 months."""
