@@ -184,62 +184,6 @@ class TransactionAction(Base):
         )
 
 
-class GiftCard(Base):
-    """
-    Represents a gift card in the webshop.
-
-    Attributes:
-        id (int): Unique identifier for gift card.
-        amount (float): the monetary value associated with the gift card.
-        validation_code (str): The unique hex code used to validate the gift card. Length is 16 characters.
-        email (str): The email address associated with the gift card. Used to send the validation code to the client.
-        status (enum): The status of the gift card
-        created_at (datetime): the timestamp when the card was created.
-    """
-
-    __tablename__ = "webshop_gift_card"
-
-    class Status(str, enum.Enum):
-        valid = "valid"
-        used = "used"
-        expired = "expired"
-        cancelled = "cancelled"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, nullable=False, autoincrement=True)
-    amount: Mapped[Decimal] = mapped_column(Numeric(precision="15,2"), nullable=False)
-    validation_code: Mapped[str] = mapped_column(String(16), unique=True, nullable=False)
-    email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
-    status: Mapped[Status] = mapped_column(default=Status.valid)
-    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
-
-
-class ProductGiftCardMapping(Base):
-    """
-    Represents the mapping between a Products and a Gift cards in the webshop.
-
-    Attributes:
-        id (int): Unique identifier for the mapping.
-        gift_card_id (int): The ID of the associated gift card.
-        product_id (int): The ID of the associated product.
-        product_quantity (int): The quantity of the product associated with the gift card.
-
-    Relationships:
-        gift_card (GiftCard): The gift card associated with the mapping.
-        product (Product): The product associated with the mapping.
-    """
-
-    __tablename__ = "webshop_product_gift_card_mapping"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, nullable=False, autoincrement=True)
-    gift_card_id: Mapped[int] = mapped_column(Integer, ForeignKey(GiftCard.id), nullable=False)
-    product_id: Mapped[int] = mapped_column(Integer, ForeignKey(Product.id), nullable=False)
-    product_quantity: Mapped[int] = mapped_column(Integer, nullable=False)
-    amount: Mapped[Decimal] = mapped_column(Numeric(precision="15,2"), nullable=False)
-
-    gift_card: Mapped[GiftCard] = relationship(GiftCard, backref="products", cascade_backrefs=False)
-    product: Mapped[Product] = relationship(Product)
-
-
 class TransactionAccount(Base):
     __tablename__ = "webshop_transaction_accounts"
 

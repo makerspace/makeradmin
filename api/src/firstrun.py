@@ -15,12 +15,10 @@ from service.db import db_session
 from service.logging import logger
 from shop.models import (
     AccountingEntryType,
-    GiftCard,
     Product,
     ProductAccountsCostCenters,
     ProductAction,
     ProductCategory,
-    ProductGiftCardMapping,
     Transaction,
     TransactionAccount,
     TransactionAction,
@@ -482,7 +480,7 @@ def create_shop_transactions() -> None:
     )
     index += 1
 
-    # A transaction with member_id as null to represent a gift card.
+    # A transaction without a member (member_id is null).
     transaction = get_or_create(
         Transaction,
         id=index,
@@ -494,7 +492,6 @@ def create_shop_transactions() -> None:
         ),
     )
 
-    # TODO this should be associated with some sort of gift card product later
     transaction_content = get_or_create(
         TransactionContent,
         id=index,
@@ -572,36 +569,6 @@ def create_shop_accounts_cost_centers() -> None:
     db_session.commit()
 
 
-def create_shop_gift_cards() -> None:
-    banner(YELLOW, "Creating Fake 'Gift Cards' and 'Gift Card & Product Mappings'")
-
-    # Get existing product Makerspace access starter pack
-    product = get_or_create(
-        Product,
-        name="Makerspace access starter pack",
-    )
-
-    for i in range(2):
-        status = "valid" if i % 2 == 0 else "used"
-        gift_card = get_or_create(
-            GiftCard,
-            amount=product.price,
-            validation_code=str(129895190 + i),
-            email="test@fake.com",
-            status=status,
-        )
-
-        get_or_create(
-            ProductGiftCardMapping,
-            gift_card_id=gift_card.id,
-            product_id=product.id,
-            product_quantity=1,
-            amount=product.price,
-        )
-
-    db_session.commit()
-
-
 def firstrun() -> None:
     create_db()
     admins = admin_group()
@@ -639,7 +606,6 @@ def firstrun() -> None:
         create_shop_products()
         create_shop_transactions()
         create_shop_accounts_cost_centers()
-        create_shop_gift_cards()
 
     banner(
         GREEN,

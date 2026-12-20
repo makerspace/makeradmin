@@ -27,7 +27,6 @@ class MessageTemplate(enum.Enum):
     QUIZ_REMINDER = "quiz_reminder"
     MEMBERSHIP_REMINDER = "membership_reminder"
     NEW_LOW_INCOME_MEMBER = "new_low_income_member"
-    GIFT_CARD_PURCHASE = "gift_card_purchase"
     UPDATED_MEMBER_INFO = "updated_member_info"
     MEMBERBOOTH_LABEL_REPORT = "memberbooth_label_report"
     MEMBERBOOTH_LABEL_CLEANED_AWAY = "memberbooth_label_cleaned_away"
