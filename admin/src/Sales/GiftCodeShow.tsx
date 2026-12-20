@@ -10,7 +10,7 @@ import {
     canCancel,
     cancelNoteProblem,
     cancelRefusalKey,
-    formatAmount,
+    formatPrice,
     GiftCode,
     isGiftCodeId,
     MAX_CANCEL_NOTE_LENGTH,
@@ -230,7 +230,7 @@ const GiftCodeDetail = ({ id }: { id: string }) => {
                         {data.valid_until}
                     </Row>
                     <Row title={t("columns.price_paid")}>
-                        {formatAmount(data.price_paid)} kr
+                        {formatPrice(data.price_paid)}
                     </Row>
                     <Row title={t("detail.source")}>
                         {t(`sources.${data.source}`)}
@@ -298,9 +298,13 @@ const GiftCodeDetail = ({ id }: { id: string }) => {
                         </>
                     )}
                     <Row title={t("detail.note")}>
-                        <span style={{ whiteSpace: "pre-wrap" }}>
-                            {data.note}
-                        </span>
+                        {data.note?.trim() ? (
+                            <span style={{ whiteSpace: "pre-wrap" }}>
+                                {data.note}
+                            </span>
+                        ) : (
+                            t("detail.none")
+                        )}
                     </Row>
                 </tbody>
             </table>

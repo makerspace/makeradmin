@@ -46,12 +46,13 @@
         "columns": {
             "buyer": "Buyer",
             "code": "Code",
+            "code_status": "Code and status",
             "giver": "Giver",
             "package": "Package",
+            "package_valid_until": "Package and valid until",
+            "people": "People",
             "price_paid": "Price paid",
             "receiver": "Receiver",
-            "redeemed_at": "Redeemed",
-            "redeemed_by": "Redeemed by",
             "status": "Status",
             "valid_until": "Valid until"
         },
@@ -109,8 +110,6 @@
             },
             "title": "Gift code reports",
             "unused": {
-                "codes_one": "{{count}} code",
-                "codes_other": "{{count}} codes",
                 "date_label": "Date",
                 "description": "Codes that existed at the end of the date and had not been redeemed or cancelled by then. Codes may have been redeemed or cancelled since.",
                 "empty": "No codes.",
@@ -118,8 +117,9 @@
                 "expired": "Expired",
                 "expired_description": "Valid until before the date.",
                 "show": "Show report",
+                "summary_one": "{{count}} code, total paid {{total}}",
+                "summary_other": "{{count}} codes, total paid {{total}}",
                 "title": "Unused on a date",
-                "total": "Total price paid",
                 "valid": "Still valid",
                 "valid_description": "Valid until the date or later."
             }

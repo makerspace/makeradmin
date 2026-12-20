@@ -5,13 +5,14 @@ import DateTimeShow from "../Components/DateTimeShow";
 import { post } from "../gateway";
 import {
     GiftCodeLink,
+    GiftCodePeople,
     GiftCodeStatusLabels,
     ListSummary,
     StripeRefundReminder,
 } from "./GiftCodeParts";
 import {
     buildSearchBody,
-    formatAmount,
+    formatPrice,
     GIFT_CODE_STATUSES,
     GiftCodeSearchResult,
     GiftCodeStatus,
@@ -147,18 +148,16 @@ export default function GiftCodeList() {
                         <table className="uk-table uk-table-small uk-table-striped uk-table-hover">
                             <thead>
                                 <tr>
-                                    <th>{t("columns.code")}</th>
-                                    <th>{t("columns.package")}</th>
-                                    <th>{t("columns.status")}</th>
-                                    <th>{t("columns.valid_until")}</th>
+                                    <th>{t("columns.code_status")}</th>
+                                    <th className="uk-width-1-5">
+                                        {t("columns.package_valid_until")}
+                                    </th>
                                     <th className="uk-text-right">
                                         {t("columns.price_paid")}
                                     </th>
-                                    <th>{t("columns.buyer")}</th>
-                                    <th>{t("columns.giver")}</th>
-                                    <th>{t("columns.receiver")}</th>
-                                    <th>{t("columns.redeemed_by")}</th>
-                                    <th>{t("columns.redeemed_at")}</th>
+                                    <th className="uk-width-1-3">
+                                        {t("columns.people")}
+                                    </th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -169,48 +168,47 @@ export default function GiftCodeList() {
                                                 id={code.id}
                                                 code={code.code}
                                             />
-                                        </td>
-                                        <td>{code.product_name}</td>
-                                        <td>
-                                            <GiftCodeStatusLabels code={code} />
-                                        </td>
-                                        <td>{code.valid_until}</td>
-                                        <td className="uk-text-right">
-                                            {formatAmount(code.price_paid)} kr
-                                        </td>
-                                        <td>
-                                            {code.buyer_name}
-                                            {code.buyer_email && (
-                                                <div className="uk-text-meta">
-                                                    {code.buyer_email}
+                                            <div>
+                                                <GiftCodeStatusLabels
+                                                    code={code}
+                                                />
+                                            </div>
+                                            {code.redeemed_at && (
+                                                <div className="uk-text-meta uk-text-nowrap">
+                                                    <DateTimeShow
+                                                        date={code.redeemed_at}
+                                                    />
+                                                </div>
+                                            )}
+                                            {code.redeemed_by_member_id !==
+                                                null && (
+                                                <div>
+                                                    <Link
+                                                        to={`/membership/members/${code.redeemed_by_member_id}`}
+                                                    >
+                                                        #
+                                                        {
+                                                            code.redeemed_by_member_number
+                                                        }{" "}
+                                                        {personName(
+                                                            code.redeemed_by_firstname,
+                                                            code.redeemed_by_lastname,
+                                                        )}
+                                                    </Link>
                                                 </div>
                                             )}
                                         </td>
-                                        <td>{code.giver_name}</td>
-                                        <td>{code.receiver_name}</td>
                                         <td>
-                                            {code.redeemed_by_member_id !==
-                                                null && (
-                                                <Link
-                                                    to={`/membership/members/${code.redeemed_by_member_id}`}
-                                                >
-                                                    #
-                                                    {
-                                                        code.redeemed_by_member_number
-                                                    }{" "}
-                                                    {personName(
-                                                        code.redeemed_by_firstname,
-                                                        code.redeemed_by_lastname,
-                                                    )}
-                                                </Link>
-                                            )}
+                                            {code.product_name}
+                                            <div className="uk-text-meta uk-text-nowrap">
+                                                {code.valid_until}
+                                            </div>
+                                        </td>
+                                        <td className="uk-text-right uk-text-nowrap">
+                                            {formatPrice(code.price_paid)}
                                         </td>
                                         <td>
-                                            {code.redeemed_at ? (
-                                                <DateTimeShow
-                                                    date={code.redeemed_at}
-                                                />
-                                            ) : null}
+                                            <GiftCodePeople code={code} />
                                         </td>
                                     </tr>
                                 ))}

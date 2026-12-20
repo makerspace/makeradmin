@@ -5,6 +5,7 @@ import {
     cancelNoteProblem,
     cancelRefusalKey,
     formatAmount,
+    formatPrice,
     isGiftCodeId,
     MAX_CANCEL_NOTE_LENGTH,
     PAGE_SIZE,
@@ -123,6 +124,17 @@ describe("formatAmount", () => {
     it("returns text that is not a number as it is", () => {
         expect(formatAmount("")).toBe("");
         expect(formatAmount("n/a")).toBe("n/a");
+    });
+});
+
+describe("formatPrice", () => {
+    it("joins the amount and kr with a space that does not break", () => {
+        expect(formatPrice("1750.3")).toBe("1\u00a0750,30\u00a0kr");
+        expect(formatPrice("0")).toBe("0,00\u00a0kr");
+    });
+
+    it("keeps text that is not a number", () => {
+        expect(formatPrice("n/a")).toBe("n/a\u00a0kr");
     });
 });
 

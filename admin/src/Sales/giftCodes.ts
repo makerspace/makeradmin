@@ -182,6 +182,10 @@ export const formatAmount = (amount: string): string => {
         : amountFormatter.format(value);
 };
 
+/** A price with its currency, where the space before "kr" does not break, so the amount stays on one line. */
+export const formatPrice = (amount: string): string =>
+    `${formatAmount(amount)}\u00a0kr`;
+
 export const personName = (
     firstname: string | null,
     lastname: string | null,

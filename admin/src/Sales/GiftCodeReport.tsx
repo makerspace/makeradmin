@@ -4,9 +4,13 @@ import { FormEvent, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { get } from "../gateway";
 import { useJson } from "../Hooks/useJson";
-import { GiftCodeLink, StripeRefundReminder } from "./GiftCodeParts";
 import {
-    formatAmount,
+    GiftCodeLink,
+    GiftCodePeople,
+    StripeRefundReminder,
+} from "./GiftCodeParts";
+import {
+    formatPrice,
     LabAccessReport,
     UnusedGroup,
     UnusedReport,
@@ -40,11 +44,11 @@ export const UnusedGroupTable = ({
             </h4>
             <p>
                 <strong>
-                    {t("report.unused.codes", { count: group.count })}
+                    {t("report.unused.summary", {
+                        count: group.count,
+                        total: formatPrice(group.total_price_paid),
+                    })}
                 </strong>
-                {", "}
-                {t("report.unused.total")}:{" "}
-                <strong>{formatAmount(group.total_price_paid)} kr</strong>
             </p>
             {group.codes.length === 0 ? (
                 <p className="uk-text-muted">{t("report.unused.empty")}</p>
@@ -59,9 +63,9 @@ export const UnusedGroupTable = ({
                                 <th className="uk-text-right">
                                     {t("columns.price_paid")}
                                 </th>
-                                <th>{t("columns.buyer")}</th>
-                                <th>{t("columns.giver")}</th>
-                                <th>{t("columns.receiver")}</th>
+                                <th className="uk-width-1-3">
+                                    {t("columns.people")}
+                                </th>
                             </tr>
                         </thead>
                         <tbody>
@@ -74,13 +78,15 @@ export const UnusedGroupTable = ({
                                         />
                                     </td>
                                     <td>{code.product_name}</td>
-                                    <td>{code.valid_until}</td>
-                                    <td className="uk-text-right">
-                                        {formatAmount(code.price_paid)} kr
+                                    <td className="uk-text-nowrap">
+                                        {code.valid_until}
                                     </td>
-                                    <td>{code.buyer_name}</td>
-                                    <td>{code.giver_name}</td>
-                                    <td>{code.receiver_name}</td>
+                                    <td className="uk-text-right uk-text-nowrap">
+                                        {formatPrice(code.price_paid)}
+                                    </td>
+                                    <td>
+                                        <GiftCodePeople code={code} />
+                                    </td>
                                 </tr>
                             ))}
                         </tbody>

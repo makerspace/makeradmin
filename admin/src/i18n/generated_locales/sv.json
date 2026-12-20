@@ -46,12 +46,13 @@
         "columns": {
             "buyer": "Köpare",
             "code": "Kod",
+            "code_status": "Kod och status",
             "giver": "Givare",
             "package": "Paket",
+            "package_valid_until": "Paket och giltig till",
+            "people": "Personer",
             "price_paid": "Betalat pris",
             "receiver": "Mottagare",
-            "redeemed_at": "Inlöst",
-            "redeemed_by": "Inlöst av",
             "status": "Status",
             "valid_until": "Giltig till"
         },
@@ -109,8 +110,6 @@
             },
             "title": "Rapporter om presentkoder",
             "unused": {
-                "codes_one": "{{count}} kod",
-                "codes_other": "{{count}} koder",
                 "date_label": "Datum",
                 "description": "Koder som fanns vid slutet av datumet och som då inte hade lösts in eller annullerats. Koderna kan ha lösts in eller annullerats sedan dess.",
                 "empty": "Inga koder.",
@@ -118,8 +117,9 @@
                 "expired": "Utgångna",
                 "expired_description": "Giltiga till före datumet.",
                 "show": "Visa rapport",
+                "summary_one": "{{count}} kod, totalt betalt {{total}}",
+                "summary_other": "{{count}} koder, totalt betalt {{total}}",
                 "title": "Oanvända koder ett visst datum",
-                "total": "Betalat pris, totalt",
                 "valid": "Fortfarande giltiga",
                 "valid_description": "Giltiga till och med datumet eller senare."
             }

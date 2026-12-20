@@ -58,13 +58,47 @@ describe("UnusedGroupTable", () => {
             ],
         });
 
-        expect(html).toContain("2 codes");
-        expect(html).toMatch(/3\s500,60 kr/);
+        expect(html).toContain("2 codes, total paid 3\u00a0500,60\u00a0kr");
         expect(html).toContain('href="/sales/gift-code/1"');
         expect(html).toContain("GIFTAAAA1111");
         expect(html).toContain('href="/sales/gift-code/2"');
         expect(html).toContain("GIFTBBBB2222");
         expect(html).toContain("Åsa Öberg");
+    });
+
+    it("keeps the price and the dates on one line, and shows each person with a label", () => {
+        const html = render({
+            count: 1,
+            total_price_paid: "1750.30",
+            codes: [giftCode({})],
+        });
+
+        expect(html).toContain("1\u00a0750,30\u00a0kr</td>");
+        expect(html).toContain('<td class="uk-text-nowrap">2026-12-31</td>');
+        expect(html).toContain("Buyer:</span> Åsa Öberg");
+        expect(html).toContain("asa@example.com");
+        expect(html).toContain("Giver:</span> Åsa");
+        expect(html).toContain("Receiver:</span> Björn");
+        expect(html).not.toContain("<th>Giver</th>");
+    });
+
+    it("leaves out the people a code does not have", () => {
+        const html = render({
+            count: 1,
+            total_price_paid: "0.00",
+            codes: [
+                giftCode({
+                    buyer_name: null,
+                    buyer_email: null,
+                    giver_name: "",
+                    receiver_name: "Björn",
+                }),
+            ],
+        });
+
+        expect(html).toContain("Receiver:</span> Björn");
+        expect(html).not.toContain("Buyer:");
+        expect(html).not.toContain("Giver:");
     });
 
     it("writes one code in the singular", () => {
@@ -74,7 +108,7 @@ describe("UnusedGroupTable", () => {
             codes: [giftCode({})],
         });
 
-        expect(html).toContain("1 code<");
+        expect(html).toContain("1 code, total paid 1\u00a0750,00\u00a0kr<");
         expect(html).not.toContain("1 codes");
     });
 
@@ -97,8 +131,7 @@ describe("UnusedGroupTable", () => {
     it("says so when the group has no codes", () => {
         const html = render({ count: 0, total_price_paid: "0.00", codes: [] });
 
-        expect(html).toContain("0 codes");
-        expect(html).toContain("0,00 kr");
+        expect(html).toContain("0 codes, total paid 0,00\u00a0kr");
         expect(html).toContain("No codes.");
         expect(html).not.toContain("<table");
     });

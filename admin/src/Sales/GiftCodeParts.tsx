@@ -67,3 +67,40 @@ export const GiftCodeStatusLabels = ({
         </>
     );
 };
+
+/**
+ * The buyer, the giver and the receiver in one table cell, each on its own line with its label, so a table with many
+ * columns still fits. A person the code does not have is left out.
+ */
+export const GiftCodePeople = ({
+    code,
+}: {
+    code: Pick<
+        GiftCode,
+        "buyer_name" | "buyer_email" | "giver_name" | "receiver_name"
+    >;
+}) => {
+    const { t } = useTranslation("gift_code_admin");
+    const line = (label: string, name: string | null) =>
+        name ? (
+            <div>
+                <span className="uk-text-meta">{label}:</span> {name}
+            </div>
+        ) : null;
+    return (
+        <>
+            {line(t("columns.buyer"), code.buyer_name)}
+            {code.buyer_email && (
+                // An address is one word: let it break, so a long one does not widen the table.
+                <div
+                    className="uk-text-meta"
+                    style={{ overflowWrap: "anywhere" }}
+                >
+                    {code.buyer_email}
+                </div>
+            )}
+            {line(t("columns.giver"), code.giver_name)}
+            {line(t("columns.receiver"), code.receiver_name)}
+        </>
+    );
+};

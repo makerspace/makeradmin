@@ -32,6 +32,25 @@ describe("ListSummary", () => {
     });
 });
 
+describe("report total line", () => {
+    const total = "1\u00a0750,00\u00a0kr";
+
+    it("reads naturally in Swedish and in English, in the singular and the plural", () => {
+        expect(text("report.unused.summary", "sv", { count: 1, total })).toBe(
+            `1 kod, totalt betalt ${total}`,
+        );
+        expect(text("report.unused.summary", "sv", { count: 2, total })).toBe(
+            `2 koder, totalt betalt ${total}`,
+        );
+        expect(text("report.unused.summary", "en", { count: 1, total })).toBe(
+            `1 code, total paid ${total}`,
+        );
+        expect(text("report.unused.summary", "en", { count: 0, total })).toBe(
+            `0 codes, total paid ${total}`,
+        );
+    });
+});
+
 describe("texts of the gift code pages", () => {
     it("has the menu label and the source of a code in both languages", () => {
         expect(text("list.title", "sv")).toBe("Presentkoder");
