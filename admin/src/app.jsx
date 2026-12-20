@@ -74,6 +74,10 @@ const nav = {
                     target: "/sales/gift-card",
                 },
                 {
+                    text: "Presentkoder",
+                    target: "/sales/gift-code",
+                },
+                {
                     text: "Produkter",
                     target: "/sales/product",
                 },

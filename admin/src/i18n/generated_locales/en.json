@@ -32,12 +32,102 @@
         "todo": "should really add some translation for the admin interface too"
     },
     "gift_code_admin": {
+        "cancel": {
+            "abort": "Keep the code",
+            "button": "Cancel this code",
+            "explanation": "A cancelled code can no longer be redeemed. This cannot be undone.",
+            "heading": "Cancel gift code",
+            "note_hint": "The note is saved with the code. A refund in Stripe is a common reason.",
+            "note_label": "Why is the code cancelled?",
+            "only_active": "Only an active code that has not expired can be cancelled.",
+            "submit": "Cancel the code",
+            "success": "The gift code is cancelled."
+        },
+        "columns": {
+            "buyer": "Buyer",
+            "code": "Code",
+            "created_at": "Created",
+            "giver": "Giver",
+            "package": "Package",
+            "price_paid": "Price paid",
+            "receiver": "Receiver",
+            "redeemed_at": "Redeemed",
+            "redeemed_by": "Redeemed by",
+            "status": "Status",
+            "valid_until": "Valid until"
+        },
+        "detail": {
+            "back": "All gift codes",
+            "buyer_email": "Buyer email",
+            "cancelled_at": "Cancelled at",
+            "cancelled_by": "Cancelled by",
+            "created_at": "Created",
+            "error_loading": "Could not load the gift code.",
+            "none": "None",
+            "note": "Note",
+            "order": "Order",
+            "redeemed_at": "Redeemed at",
+            "redeemed_by": "Redeemed by",
+            "source": "Source",
+            "stripe_payment": "Stripe payment",
+            "title": "Gift code"
+        },
         "errors": {
             "cancel_cancelled": "This gift code is already cancelled.",
             "cancel_expired": "This gift code has expired and cannot be cancelled.",
             "cancel_note_required": "A note is required to cancel a gift code.",
             "cancel_note_too_long": "The note can be at most {{max}} characters.",
             "cancel_redeemed": "This gift code has been redeemed and cannot be cancelled."
+        },
+        "list": {
+            "all_statuses": "All statuses",
+            "empty": "No gift codes found.",
+            "error_loading": "Could not load the gift codes.",
+            "next": "Next",
+            "previous": "Previous",
+            "report_link": "Reports",
+            "search_button": "Search",
+            "search_label": "Search",
+            "search_placeholder": "Code, buyer, giver or receiver name, or buyer email",
+            "status_label": "Status",
+            "summary": "{{total}} gift codes, page {{page}} of {{last_page}}",
+            "title": "Gift codes"
+        },
+        "loading": "Loading...",
+        "reminder": "If you refund a gift code purchase in Stripe, also cancel the gift code here. Refunding in Stripe does not cancel it, and the code can still be redeemed.",
+        "report": {
+            "back": "All gift codes",
+            "lab_access": {
+                "codes": "Gift codes",
+                "days": "Lab access days",
+                "description": "Members who redeemed gift codes giving more than {{limit_days}} days of lab access since {{since}}. This list is for information: redeeming is not stopped.",
+                "empty": "No members.",
+                "error_loading": "Could not load the list.",
+                "member": "Member",
+                "title": "More than 12 months of gifted lab access"
+            },
+            "title": "Gift code reports",
+            "unused": {
+                "codes_one": "{{count}} code",
+                "codes_other": "{{count}} codes",
+                "date_label": "Date",
+                "description": "Codes that existed at the end of the date and had not been redeemed or cancelled by then. Codes may have been redeemed or cancelled since.",
+                "empty": "No codes.",
+                "error_loading": "Could not load the report.",
+                "expired": "Expired",
+                "expired_description": "Valid until before the date.",
+                "show": "Show report",
+                "title": "Unused on a date",
+                "total": "Total price paid",
+                "valid": "Still valid",
+                "valid_description": "Valid until the date or later."
+            }
+        },
+        "status": {
+            "active": "Active",
+            "cancelled": "Cancelled",
+            "expired": "Expired",
+            "redeemed": "Redeemed"
         }
     },
     "member_quizzes": {

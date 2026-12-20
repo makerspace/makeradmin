@@ -9,6 +9,9 @@ import AccountingProduct from "./AccountingProduct";
 import CategoryList from "./CategoryList";
 import GiftCardList from "./GiftCardList";
 import GiftCardShow from "./GiftCardShow";
+import GiftCodeList from "./GiftCodeList";
+import GiftCodeReport from "./GiftCodeReport";
+import GiftCodeShow from "./GiftCodeShow";
 import GiftProduct from "./GiftProduct";
 import ImageList from "./ImageList";
 import OrderList from "./OrderList";
@@ -37,6 +40,18 @@ const routes = [
     {
         path: "gift-card/:id",
         element: <GiftCardShow />,
+    },
+    {
+        path: "gift-code",
+        element: <GiftCodeList />,
+    },
+    {
+        path: "gift-code/report",
+        element: <GiftCodeReport />,
+    },
+    {
+        path: "gift-code/:id",
+        element: <GiftCodeShow />,
     },
     {
         path: "gift-product",

@@ -32,12 +32,102 @@
         "todo": "should really add some translation for the admin interface too"
     },
     "gift_code_admin": {
+        "cancel": {
+            "abort": "Behåll koden",
+            "button": "Makulera koden",
+            "explanation": "En makulerad kod kan inte längre lösas in. Det går inte att ångra.",
+            "heading": "Makulera presentkod",
+            "note_hint": "Anteckningen sparas tillsammans med koden. En återbetalning i Stripe är en vanlig orsak.",
+            "note_label": "Varför makuleras koden?",
+            "only_active": "Bara en aktiv kod som inte har gått ut kan makuleras.",
+            "submit": "Makulera koden",
+            "success": "Presentkoden är makulerad."
+        },
+        "columns": {
+            "buyer": "Köpare",
+            "code": "Kod",
+            "created_at": "Skapad",
+            "giver": "Givare",
+            "package": "Paket",
+            "price_paid": "Betalat pris",
+            "receiver": "Mottagare",
+            "redeemed_at": "Inlöst",
+            "redeemed_by": "Inlöst av",
+            "status": "Status",
+            "valid_until": "Giltig till"
+        },
+        "detail": {
+            "back": "Alla presentkoder",
+            "buyer_email": "Köparens e-post",
+            "cancelled_at": "Makulerad",
+            "cancelled_by": "Makulerad av",
+            "created_at": "Skapad",
+            "error_loading": "Det gick inte att hämta presentkoden.",
+            "none": "Ingen",
+            "note": "Anteckning",
+            "order": "Order",
+            "redeemed_at": "Inlöst",
+            "redeemed_by": "Inlöst av",
+            "source": "Ursprung",
+            "stripe_payment": "Stripe-betalning",
+            "title": "Presentkod"
+        },
         "errors": {
             "cancel_cancelled": "Presentkoden är redan makulerad.",
             "cancel_expired": "Presentkoden har gått ut och kan inte makuleras.",
             "cancel_note_required": "En anteckning krävs för att makulera en presentkod.",
             "cancel_note_too_long": "Anteckningen får vara högst {{max}} tecken.",
             "cancel_redeemed": "Presentkoden har redan lösts in och kan inte makuleras."
+        },
+        "list": {
+            "all_statuses": "Alla statusar",
+            "empty": "Inga presentkoder hittades.",
+            "error_loading": "Det gick inte att hämta presentkoderna.",
+            "next": "Nästa",
+            "previous": "Föregående",
+            "report_link": "Rapporter",
+            "search_button": "Sök",
+            "search_label": "Sök",
+            "search_placeholder": "Kod, namn på köpare, givare eller mottagare, eller köparens e-post",
+            "status_label": "Status",
+            "summary": "{{total}} presentkoder, sida {{page}} av {{last_page}}",
+            "title": "Presentkoder"
+        },
+        "loading": "Laddar...",
+        "reminder": "Om du återbetalar ett köp av en presentkod i Stripe ska du också makulera presentkoden här. Återbetalningen i Stripe makulerar den inte, och koden kan fortfarande lösas in.",
+        "report": {
+            "back": "Alla presentkoder",
+            "lab_access": {
+                "codes": "Presentkoder",
+                "days": "Dagar med labbåtkomst",
+                "description": "Medlemmar som har löst in presentkoder som gav mer än {{limit_days}} dagars labbåtkomst sedan {{since}}. Listan är bara information: inlösen stoppas inte.",
+                "empty": "Inga medlemmar.",
+                "error_loading": "Det gick inte att hämta listan.",
+                "member": "Medlem",
+                "title": "Mer än 12 månaders skänkt labbåtkomst"
+            },
+            "title": "Rapporter om presentkoder",
+            "unused": {
+                "codes_one": "{{count}} kod",
+                "codes_other": "{{count}} koder",
+                "date_label": "Datum",
+                "description": "Koder som fanns vid slutet av datumet och som då inte hade lösts in eller makulerats. Koderna kan ha lösts in eller makulerats sedan dess.",
+                "empty": "Inga koder.",
+                "error_loading": "Det gick inte att hämta rapporten.",
+                "expired": "Utgångna",
+                "expired_description": "Giltiga till före datumet.",
+                "show": "Visa rapport",
+                "title": "Oanvända koder ett visst datum",
+                "total": "Betalat pris, totalt",
+                "valid": "Fortfarande giltiga",
+                "valid_description": "Giltiga till och med datumet eller senare."
+            }
+        },
+        "status": {
+            "active": "Aktiv",
+            "cancelled": "Makulerad",
+            "expired": "Utgången",
+            "redeemed": "Inlöst"
         }
     },
     "member_quizzes": {
