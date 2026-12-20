@@ -13,6 +13,7 @@ import Logout from "./Components/Logout";
 import PasswordReset from "./Components/PasswordReset";
 import RequestPasswordReset from "./Components/RequestPasswordReset";
 import auth from "./auth";
+import { useTranslation } from "./i18n/hooks";
 import { Nav, SideNav } from "./nav";
 
 import { createBrowserRouter, RouterProvider } from "react-router-dom";
@@ -25,7 +26,7 @@ import Settings from "./Settings/Routes";
 import Statistics from "./Statistics/Routes";
 import BoxTerminator from "./boxTerminator/Routes";
 
-const nav = {
+const makeNav = (t) => ({
     brand: "MakerAdmin",
     items: [
         {
@@ -72,6 +73,10 @@ const nav = {
                 {
                     text: "Presentkort",
                     target: "/sales/gift-card",
+                },
+                {
+                    text: t("list.title"),
+                    target: "/sales/gift-code",
                 },
                 {
                     text: "Produkter",
@@ -200,9 +205,11 @@ const nav = {
             icon: "sign-out",
         },
     ],
-};
+});
 
 const ContentWrapper = () => {
+    const { t } = useTranslation("gift_code_admin");
+    const nav = makeNav(t);
     const [isLoggedIn, setIsLoggedIn] = React.useState(auth.isLoggedIn());
 
     React.useEffect(() => {

@@ -31,6 +31,110 @@
     "common": {
         "todo": "should really add some translation for the admin interface too"
     },
+    "gift_code_admin": {
+        "cancel": {
+            "abort": "Behåll koden",
+            "button": "Annullera koden",
+            "explanation": "En annullerad kod kan inte längre lösas in. Det går inte att ångra.",
+            "heading": "Annullera presentkod",
+            "note_hint": "Anteckningen sparas tillsammans med koden. En återbetalning i Stripe är en vanlig orsak.",
+            "note_label": "Varför annulleras koden?",
+            "only_active": "Bara en aktiv kod som inte har gått ut kan annulleras.",
+            "submit": "Annullera koden",
+            "success": "Presentkoden är annullerad."
+        },
+        "columns": {
+            "buyer": "Köpare",
+            "code": "Kod",
+            "code_status": "Kod och status",
+            "giver": "Givare",
+            "package": "Paket",
+            "package_valid_until": "Paket och giltig till",
+            "people": "Personer",
+            "price_paid": "Betalat pris",
+            "receiver": "Mottagare",
+            "status": "Status",
+            "valid_until": "Giltig till"
+        },
+        "detail": {
+            "back": "Alla presentkoder",
+            "buyer_email": "Köparens e-post",
+            "cancelled_at": "Annullerad",
+            "cancelled_by": "Annullerad av",
+            "created_at": "Skapad",
+            "error_loading": "Det gick inte att hämta presentkoden.",
+            "none": "Ingen",
+            "not_found": "Presentkoden hittades inte.",
+            "note": "Anteckning",
+            "order": "Order",
+            "redeemed_at": "Inlöst",
+            "redeemed_by": "Inlöst av",
+            "source": "Ursprung",
+            "stripe_payment": "Stripe-betalning",
+            "title": "Presentkod"
+        },
+        "errors": {
+            "cancel_cancelled": "Presentkoden är redan annullerad.",
+            "cancel_expired": "Presentkoden har gått ut och kan inte annulleras.",
+            "cancel_note_required": "En anteckning krävs för att annullera en presentkod.",
+            "cancel_note_too_long": "Anteckningen får vara högst {{max}} tecken.",
+            "cancel_redeemed": "Presentkoden har redan lösts in och kan inte annulleras."
+        },
+        "list": {
+            "all_statuses": "Alla statusar",
+            "empty": "Inga presentkoder hittades.",
+            "error_loading": "Det gick inte att hämta presentkoderna.",
+            "next": "Nästa",
+            "previous": "Föregående",
+            "report_link": "Rapporter",
+            "search_button": "Sök",
+            "search_label": "Sök",
+            "search_placeholder": "Kod, namn på köpare, givare eller mottagare, eller köparens e-post",
+            "status_label": "Status",
+            "summary_one": "{{total}} presentkod, sida {{page}} av {{last_page}}",
+            "summary_other": "{{total}} presentkoder, sida {{page}} av {{last_page}}",
+            "title": "Presentkoder"
+        },
+        "loading": "Laddar...",
+        "reminder": "Om du återbetalar ett köp av en presentkod i Stripe ska du också annullera presentkoden här. Återbetalningen i Stripe annullerar den inte, och koden kan fortfarande lösas in.",
+        "report": {
+            "back": "Alla presentkoder",
+            "lab_access": {
+                "codes": "Presentkoder",
+                "days": "Dagar med labbåtkomst",
+                "description": "Medlemmar som har löst in presentkoder som gav mer än {{limit_days}} dagars labbåtkomst sedan {{since}}. Listan är bara information: inlösen stoppas inte.",
+                "empty": "Inga medlemmar.",
+                "error_loading": "Det gick inte att hämta listan.",
+                "member": "Medlem",
+                "title": "Mer än 12 månaders skänkt labbåtkomst"
+            },
+            "title": "Rapporter om presentkoder",
+            "unused": {
+                "date_label": "Datum",
+                "description": "Koder som fanns vid slutet av datumet och som då inte hade lösts in eller annullerats. Koderna kan ha lösts in eller annullerats sedan dess.",
+                "empty": "Inga koder.",
+                "error_loading": "Det gick inte att hämta rapporten.",
+                "expired": "Utgångna",
+                "expired_description": "Giltiga till före datumet.",
+                "show": "Visa rapport",
+                "summary_one": "{{count}} kod, totalt betalt {{total}}",
+                "summary_other": "{{count}} koder, totalt betalt {{total}}",
+                "title": "Oanvända koder ett visst datum",
+                "valid": "Fortfarande giltiga",
+                "valid_description": "Giltiga till och med datumet eller senare."
+            }
+        },
+        "sources": {
+            "admin": "Administratör",
+            "campaign": "Kampanj"
+        },
+        "status": {
+            "active": "Aktiv",
+            "cancelled": "Annullerad",
+            "expired": "Utgången",
+            "redeemed": "Inlöst"
+        }
+    },
     "member_quizzes": {
         "error_loading": "Kunde inte ladda quiz-statistik",
         "loading": "Laddar...",
