@@ -15,13 +15,15 @@ from service.db import db_session
 from shop.accounting.accounting import AccountingError
 from shop.accounting.export import (
     COURSE_BOOKING_SPECIAL_PRODUCT_ID,
+    OTHER_STRIPE_INCOME_SPECIAL_PRODUCT_ID,
     course_bookings_to_transactions_with_accounting,
     do_export,
     export_accounting,
+    other_stripe_payments_to_transactions_with_accounting,
     transaction_fees_to_transaction_with_accounting,
 )
 from shop.accounting.models import AccountingExport, Aggregation
-from shop.completed_payment import CompletedPayment, CourseBookingPayment, StripePayments
+from shop.completed_payment import CompletedPayment, CourseBookingPayment, OtherStripePayment, StripePayments
 from shop.models import (
     Product,
     ProductAccountsCostCenters,
@@ -248,9 +250,10 @@ class AccountingExportWithStripeMockTest(FlaskTestBase):
         ]
 
     def create_course_booking_product(self) -> Product:
-        product = self.db.create_product(
-            product_metadata={"special_product_id": COURSE_BOOKING_SPECIAL_PRODUCT_ID}, show=False
-        )
+        return self.create_hidden_product(COURSE_BOOKING_SPECIAL_PRODUCT_ID)
+
+    def create_hidden_product(self, special_product_id: str) -> Product:
+        product = self.db.create_product(product_metadata={"special_product_id": special_product_id}, show=False)
         for type in AccountingEntryType:
             self.db.create_product_account_cost_center(
                 product_id=product.id,
@@ -295,3 +298,136 @@ class AccountingExportWithStripeMockTest(FlaskTestBase):
         assert transaction_rows[0].startswith('#TRANS 6573 {1 "GM"} 7.50 20240301')
         amounts = sorted(Decimal(row.split("}")[1].split("2024")[0]) for row in transaction_rows[1:])
         assert amounts == [Decimal("-150.00"), Decimal("142.50")]
+
+    def other_payments(self) -> List[OtherStripePayment]:
+        created = datetime(2024, 3, 10, tzinfo=timezone.utc)
+        return [
+            OtherStripePayment(charge_id="ch_a", amount=Decimal("200.00"), charge_created=created, fee=Decimal("6.00")),
+            # Partly refunded: only the kept 120.00 is income.
+            OtherStripePayment(charge_id="ch_b", amount=Decimal("120.00"), charge_created=created, fee=Decimal("3.00")),
+            # The 3 kr test purchase.
+            OtherStripePayment(charge_id="ch_c", amount=Decimal("3.00"), charge_created=created, fee=Decimal("1.85")),
+        ]
+
+    def test_other_stripe_payments_are_booked_on_other_stripe_income_product(self) -> None:
+        self.create_hidden_product(OTHER_STRIPE_INCOME_SPECIAL_PRODUCT_ID)
+        payments = self.other_payments()
+
+        entries = other_stripe_payments_to_transactions_with_accounting(payments)
+        entries.extend(transaction_fees_to_transaction_with_accounting({}, other_payments=payments))
+
+        credit = [e for e in entries if e.type == AccountingEntryType.CREDIT]
+        debit = [e for e in entries if e.type == AccountingEntryType.DEBIT]
+        assert sum(e.amount for e in credit) == Decimal("323.00")
+        assert sum(e.amount for e in debit) == Decimal("323.00")
+        assert {e.account for e in credit} == {self.transaction_accounts[AccountingEntryType.CREDIT][0]}
+        # 323.00 - 10.85 in fees on the bank side, and the fees themselves on 6573.
+        fees = [e for e in debit if e.account is not None and e.account.account == "6573"]
+        assert sum(e.amount for e in fees) == Decimal("10.85")
+        assert sum(e.amount for e in debit if e not in fees) == Decimal("312.15")
+        assert len({id(e.account) for e in fees}) == 1
+
+    def test_other_stripe_payments_without_product_fail_export(self) -> None:
+        # A course booking product does not stand in for the other stripe income product.
+        self.create_course_booking_product()
+
+        with self.assertRaises(AccountingError) as context:
+            other_stripe_payments_to_transactions_with_accounting(self.other_payments())
+
+        assert str(context.exception) == (
+            "There are 3 other stripe payments in the period, but no product to take their accounting from. "
+            'Create a hidden product with metadata {"special_product_id": "other_stripe_income"} '
+            "and set its accounts and cost centers."
+        )
+
+    def test_no_other_stripe_payments_need_no_product(self) -> None:
+        assert other_stripe_payments_to_transactions_with_accounting([]) == []
+
+    def test_other_stripe_payment_charge_ids_are_logged_and_nothing_else(self) -> None:
+        self.create_hidden_product(OTHER_STRIPE_INCOME_SPECIAL_PRODUCT_ID)
+
+        with self.assertLogs("makeradmin", level="INFO") as logs:
+            other_stripe_payments_to_transactions_with_accounting(self.other_payments())
+
+        assert logs.output == [
+            "INFO:makeradmin:Other stripe income: charge ch_a on 2024-03-10, amount 200.00, fee 6.00",
+            "INFO:makeradmin:Other stripe income: charge ch_b on 2024-03-10, amount 120.00, fee 3.00",
+            "INFO:makeradmin:Other stripe income: charge ch_c on 2024-03-10, amount 3.00, fee 1.85",
+        ]
+
+    @patch("shop.accounting.export.get_completed_payments_from_stripe")
+    def test_export_with_only_other_stripe_payments(self, get_payments_from_stripe: Mock) -> None:
+        self.create_hidden_product(OTHER_STRIPE_INCOME_SPECIAL_PRODUCT_ID)
+        get_payments_from_stripe.return_value = StripePayments(
+            transactions={}, course_bookings=[], other_payments=self.other_payments()
+        )
+
+        sie_str = export_accounting(datetime(2024, 3, 1), datetime(2024, 4, 1), Aggregation.month, self.member)
+
+        transaction_rows = [row.strip() for row in sie_str.split("\n") if row.strip().startswith("#TRANS")]
+        assert len(transaction_rows) == 3
+        assert transaction_rows[0].startswith('#TRANS 6573 {1 "GM"} 10.85 20240301')
+        amounts = sorted(Decimal(row.split("}")[1].split("2024")[0]) for row in transaction_rows[1:])
+        assert amounts == [Decimal("-323.00"), Decimal("312.15")]
+
+    @patch("shop.accounting.export.get_completed_payments_from_stripe")
+    def test_export_with_no_unattributed_payments_ignores_missing_other_stripe_income_product(
+        self, get_payments_from_stripe: Mock
+    ) -> None:
+        get_payments_from_stripe.return_value = StripePayments(
+            transactions=self.completed_payments, course_bookings=[], other_payments=[]
+        )
+
+        sie_str = export_accounting(datetime(2023, 1, 1), datetime(2023, 12, 31), Aggregation.month, self.member)
+
+        assert "#VER B 2 20230201" in sie_str
+
+    @patch("shop.accounting.export.get_completed_payments_from_stripe")
+    def test_orders_course_bookings_and_other_payments_in_the_same_month(self, get_payments_from_stripe: Mock) -> None:
+        self.create_course_booking_product()
+        self.create_hidden_product(OTHER_STRIPE_INCOME_SPECIAL_PRODUCT_ID)
+        january = datetime(2023, 1, 12, tzinfo=timezone.utc)
+        course_bookings = [
+            CourseBookingPayment(booking_id="b1", amount=Decimal("150.00"), charge_created=january, fee=Decimal("4.50"))
+        ]
+        other_payments = [
+            OtherStripePayment(charge_id="ch_a", amount=Decimal("200.00"), charge_created=january, fee=Decimal("6.00")),
+            OtherStripePayment(charge_id="ch_b", amount=Decimal("120.00"), charge_created=january, fee=Decimal("3.00")),
+            OtherStripePayment(charge_id="ch_c", amount=Decimal("3.00"), charge_created=january, fee=Decimal("1.85")),
+        ]
+        start_date, end_date = datetime(2023, 1, 1), datetime(2023, 12, 31)
+
+        get_payments_from_stripe.return_value = StripePayments(
+            transactions=self.completed_payments, course_bookings=[], other_payments=[]
+        )
+        orders_only = export_accounting(start_date, end_date, Aggregation.month, self.member)
+        get_payments_from_stripe.return_value = StripePayments(
+            transactions=self.completed_payments, course_bookings=course_bookings, other_payments=other_payments
+        )
+        mixed = export_accounting(start_date, end_date, Aggregation.month, self.member)
+
+        def amounts(sie: str, verification_number: int) -> List[Decimal]:
+            rows = sie.split("\n")
+            start = next(i for i, row in enumerate(rows) if row.startswith(f"#VER B {verification_number} "))
+            end = rows.index("}", start)
+            return [Decimal(row.split("}")[1].split("2023")[0]) for row in rows[start + 2 : end]]
+
+        # January: 3 orders of 1.00 in fees. Credit and debit on the shared account are the order sums
+        # plus 150.00 + 200.00 + 120.00 + 3.00 of income, and 145.50 + 194.00 + 117.00 + 1.15 on the debit side.
+        assert amounts(orders_only, 1) == [
+            Decimal("3.00"),
+            Decimal("-1296.13"),
+            Decimal("-265.47"),
+            Decimal("1293.64"),
+            Decimal("264.96"),
+        ]
+        assert amounts(mixed, 1) == [
+            Decimal("18.35"),
+            Decimal("-1769.13"),
+            Decimal("-265.47"),
+            Decimal("1751.29"),
+            Decimal("264.96"),
+        ]
+        # February holds only orders and is byte for byte what it was.
+        assert amounts(mixed, 2) == amounts(orders_only, 2)
+        assert mixed.split("#VER B 2 ")[1] == orders_only.split("#VER B 2 ")[1]

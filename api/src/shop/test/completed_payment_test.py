@@ -16,6 +16,7 @@ from service.db import db_session
 from service.error import BadRequest
 from shop.completed_payment import (
     CourseBookingPayment,
+    OtherStripePayment,
     convert_completed_stripe_charges_to_payments,
     create_fake_completed_payments_from_db,
 )
@@ -143,9 +144,79 @@ class CompletedPaymentTest(FlaskTestBase):
             (Decimal("150.00"), Decimal("10.00")),
         ]
 
-    def test_unattributable_charge_fails_export(self) -> None:
+    def test_unattributed_charge_becomes_other_payment(self) -> None:
+        # The campaign page's charges carry no makeradmin metadata. Unrelated metadata, also non-ASCII, must not matter.
+        charge = self.fake_charge(
+            id="ch_campaign1",
+            metadata={"note": "Julklapp åäö"},
+            payment_intent=FakePaymentIntent(metadata={}),
+            amount=convert_to_stripe_amount(1200),
+            balance_transaction=FakeBalanceTransaction(fee=convert_to_stripe_amount(Decimal("19.30"))),
+        )
+
+        payments = convert_completed_stripe_charges_to_payments([charge])
+
+        assert payments.transactions == {}
+        assert payments.course_bookings == []
+        assert payments.other_payments == [
+            OtherStripePayment(
+                charge_id="ch_campaign1",
+                amount=Decimal("1200.00"),
+                charge_created=datetime.fromtimestamp(1701966186, tz=timezone.utc),
+                fee=Decimal("19.30"),
+            )
+        ]
+
+    def test_other_payment_amount_is_net_of_refunds(self) -> None:
+        charges = [
+            self.fake_charge(id="ch_part", amount=30000, amount_refunded=12500),
+            self.fake_charge(id="ch_full", amount=10000, amount_refunded=10000),
+        ]
+
+        payments = convert_completed_stripe_charges_to_payments(charges).other_payments
+
+        # A fully refunded charge is kept, as stripe does not return its fee.
+        assert [(p.charge_id, p.amount, p.fee) for p in payments] == [
+            ("ch_part", Decimal("175.00"), Decimal("10.00")),
+            ("ch_full", Decimal("0.00"), Decimal("10.00")),
+        ]
+
+    def test_three_kronor_test_purchase_is_an_other_payment(self) -> None:
+        charge = self.fake_charge(
+            id="ch_test3kr",
+            amount=convert_to_stripe_amount(3),
+            balance_transaction=FakeBalanceTransaction(fee=convert_to_stripe_amount(Decimal("1.85"))),
+        )
+
+        payments = convert_completed_stripe_charges_to_payments([charge]).other_payments
+
+        assert [(p.charge_id, p.amount, p.fee) for p in payments] == [("ch_test3kr", Decimal("3.00"), Decimal("1.85"))]
+
+    def test_unpaid_unattributed_charge_is_skipped(self) -> None:
+        charge = self.fake_charge(paid=False, balance_transaction=None)
+
+        payments = convert_completed_stripe_charges_to_payments([charge])
+
+        assert payments.transactions == {}
+        assert payments.course_bookings == []
+        assert payments.other_payments == []
+
+    def test_paid_charge_without_balance_transaction_fails_export(self) -> None:
         with self.assertRaises(BadRequest):
-            convert_completed_stripe_charges_to_payments([self.fake_charge(payment_intent=FakePaymentIntent({}))])
+            convert_completed_stripe_charges_to_payments([self.fake_charge(balance_transaction=None)])
+
+    def test_each_kind_of_charge_lands_in_one_group(self) -> None:
+        charges = [
+            self.fake_charge(id="ch_order", metadata={MakerspaceMetadataKeys.TRANSACTION_IDS.value: "5"}),
+            self.fake_charge(id="ch_course", metadata={"booking_id": "b9"}),
+            self.fake_charge(id="ch_other"),
+        ]
+
+        payments = convert_completed_stripe_charges_to_payments(charges)
+
+        assert list(payments.transactions.keys()) == [5]
+        assert [b.booking_id for b in payments.course_bookings] == ["b9"]
+        assert [p.charge_id for p in payments.other_payments] == ["ch_other"]
 
     def test_create_fake_completed_payments_from_db(self) -> None:
         number_of_transactions = 3

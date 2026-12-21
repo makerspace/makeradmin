@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from enum import Enum
@@ -49,12 +49,26 @@ class CourseBookingPayment:
 
 
 @dataclass(frozen=True)
+class OtherStripePayment:
+    """A paid charge on the shared stripe account that is neither a makeradmin order nor a course booking,
+    for example a sale on a separate campaign page."""
+
+    # Stripe charge id, the only way to tell the payment apart in the books.
+    charge_id: str
+    # Net of refunds. Zero for a fully refunded charge, which still costs its fee.
+    amount: Decimal
+    charge_created: datetime
+    fee: Decimal
+
+
+@dataclass(frozen=True)
 class StripePayments:
     """All income found in stripe for a period, split by the system that charged it."""
 
     # Keyed on makeradmin transaction id.
     transactions: Dict[int, CompletedPayment]
     course_bookings: List[CourseBookingPayment]
+    other_payments: List[OtherStripePayment] = field(default_factory=list)
 
 
 # Set by the course booking app on the charges it creates.
@@ -62,13 +76,15 @@ COURSE_BOOKING_ID_METADATA_KEY = "booking_id"
 
 
 def convert_completed_stripe_charges_to_payments(stripe_charges: List[Charge]) -> StripePayments:
-    """Sort paid stripe charges into makeradmin transaction payments and course bookings.
+    """Sort paid stripe charges into makeradmin transaction payments, course bookings and other payments.
 
-    Contract: every paid charge must be attributable to one of the two. An unknown charge
-    raises [BadRequest], since skipping it would silently leave income out of the books.
+    Contract: every paid charge ends up in exactly one of the three, so no income is left out of
+    the books. Charges that are not paid are skipped. A paid charge without a balance transaction
+    raises [BadRequest], as its fee is unknown.
     """
     payments: Dict[int, CompletedPayment] = {}
     course_bookings: List[CourseBookingPayment] = []
+    other_payments: List[OtherStripePayment] = []
     for charge in stripe_charges:
         if not charge.paid:
             continue
@@ -105,11 +121,16 @@ def convert_completed_stripe_charges_to_payments(stripe_charges: List[Charge]) -
             )
             continue
 
-        raise BadRequest(
-            f"Stripe charge {charge.id} is paid but belongs to neither a makeradmin transaction nor a course booking"
+        other_payments.append(
+            OtherStripePayment(
+                charge_id=str(charge.id),
+                amount=convert_from_stripe_amount(charge.amount - charge.amount_refunded),
+                charge_created=charge_created,
+                fee=fee,
+            )
         )
 
-    return StripePayments(transactions=payments, course_bookings=course_bookings)
+    return StripePayments(transactions=payments, course_bookings=course_bookings, other_payments=other_payments)
 
 
 def create_fake_completed_payments_from_db(start_date: date, end_date: date) -> Dict[int, CompletedPayment]:
