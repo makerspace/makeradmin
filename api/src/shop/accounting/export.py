@@ -22,7 +22,12 @@ from shop.accounting.accounting import (
 from shop.accounting.models import AccountingExport, Aggregation
 from shop.accounting.sie_file import get_sie_string
 from shop.accounting.verification import create_verificatons
-from shop.completed_payment import CompletedPayment, CourseBookingPayment, get_completed_payments_from_stripe
+from shop.completed_payment import (
+    CompletedPayment,
+    CourseBookingPayment,
+    OtherStripePayment,
+    get_completed_payments_from_stripe,
+)
 from shop.models import (
     Transaction,
     TransactionAccount,
@@ -38,10 +43,14 @@ logger = getLogger("makeradmin")
 # decide which accounts and cost centers all course booking income is booked on.
 COURSE_BOOKING_SPECIAL_PRODUCT_ID = "course_booking"
 
+# Same, for paid stripe charges that are neither makeradmin orders nor course bookings.
+OTHER_STRIPE_INCOME_SPECIAL_PRODUCT_ID = "other_stripe_income"
+
 
 def transaction_fees_to_transaction_with_accounting(
     completed_payments: Dict[int, CompletedPayment],
     course_bookings: Sequence[CourseBookingPayment] = (),
+    other_payments: Sequence[OtherStripePayment] = (),
 ) -> List[TransactionWithAccounting]:
     # Invariant: all fee entries share these two objects. Verifications are grouped on object
     # identity, so separate instances would split the fees over several rows for account 6573.
@@ -61,7 +70,48 @@ def transaction_fees_to_transaction_with_accounting(
 
     amounts = [fee_entry(p.transaction_id, p.fee, p.charge_created) for p in completed_payments.values()]
     amounts.extend(fee_entry(None, booking.fee, booking.charge_created) for booking in course_bookings)
+    amounts.extend(fee_entry(None, payment.fee, payment.charge_created) for payment in other_payments)
     return amounts
+
+
+def _income_without_transaction_to_transactions_with_accounting(
+    payments: Sequence[CourseBookingPayment] | Sequence[OtherStripePayment],
+    special_product_id: str,
+    description: str,
+) -> List[TransactionWithAccounting]:
+    """Book income that has no makeradmin transaction on the accounts of a hidden product.
+
+    The stripe charges are the source of truth. Fees are not included, they are booked by
+    [transaction_fees_to_transaction_with_accounting].
+
+    Raises [AccountingError] if there are payments but no product to take the accounts from.
+    """
+    if not payments:
+        return []
+
+    product = get_product_data_by_special_id(special_product_id)
+    if product is None:
+        raise AccountingError(
+            f"There are {len(payments)} {description} in the period, but no product to take their "
+            f'accounting from. Create a hidden product with metadata {{"special_product_id": '
+            f'"{special_product_id}"}} and set its accounts and cost centers.'
+        )
+    product_accounting = ProductToAccountCostCenter([product.id]).get_account_cost_center(product.id)
+
+    entries: List[TransactionWithAccounting] = []
+    for payment in payments:
+        payment_entries, _ = split_amounts_over_accounts(
+            product_accounting,
+            {
+                AccountingEntryType.CREDIT: payment.amount,
+                AccountingEntryType.DEBIT: payment.amount - payment.fee,
+            },
+            transaction_id=None,
+            product_id=product.id,
+            date=payment.charge_created,
+        )
+        entries.extend(payment_entries)
+    return entries
 
 
 def course_bookings_to_transactions_with_accounting(
@@ -69,37 +119,29 @@ def course_bookings_to_transactions_with_accounting(
 ) -> List[TransactionWithAccounting]:
     """Book course booking income on the accounts of the hidden course booking product.
 
-    Course bookings are sold by a separate app and have no makeradmin transactions, so
-    the stripe charges are the source of truth. Fees are not included, they are booked by
-    [transaction_fees_to_transaction_with_accounting].
-
-    Raises [AccountingError] if there are bookings but no product to take the accounts from.
+    Course bookings are sold by a separate app and have no makeradmin transactions.
     """
-    if not course_bookings:
-        return []
+    return _income_without_transaction_to_transactions_with_accounting(
+        course_bookings, COURSE_BOOKING_SPECIAL_PRODUCT_ID, "course bookings"
+    )
 
-    product = get_product_data_by_special_id(COURSE_BOOKING_SPECIAL_PRODUCT_ID)
-    if product is None:
-        raise AccountingError(
-            f"There are {len(course_bookings)} course bookings in the period, but no product to take their "
-            f'accounting from. Create a hidden product with metadata {{"special_product_id": '
-            f'"{COURSE_BOOKING_SPECIAL_PRODUCT_ID}"}} and set its accounts and cost centers.'
-        )
-    product_accounting = ProductToAccountCostCenter([product.id]).get_account_cost_center(product.id)
 
-    entries: List[TransactionWithAccounting] = []
-    for booking in course_bookings:
-        booking_entries, _ = split_amounts_over_accounts(
-            product_accounting,
-            {
-                AccountingEntryType.CREDIT: booking.amount,
-                AccountingEntryType.DEBIT: booking.amount - booking.fee,
-            },
-            transaction_id=None,
-            product_id=product.id,
-            date=booking.charge_created,
+def other_stripe_payments_to_transactions_with_accounting(
+    other_payments: Sequence[OtherStripePayment],
+) -> List[TransactionWithAccounting]:
+    """Book paid stripe charges that are neither orders nor course bookings on the other stripe income product.
+
+    Every such charge is logged with its charge id, since the books show them only as one sum
+    per account.
+    """
+    entries = _income_without_transaction_to_transactions_with_accounting(
+        other_payments, OTHER_STRIPE_INCOME_SPECIAL_PRODUCT_ID, "other stripe payments"
+    )
+    for payment in other_payments:
+        logger.info(
+            f"Other stripe income: charge {payment.charge_id} on {payment.charge_created.date()}, "
+            f"amount {payment.amount}, fee {payment.fee}"
         )
-        entries.extend(booking_entries)
     return entries
 
 
@@ -111,6 +153,7 @@ def export_accounting(start_date: datetime, end_date: datetime, aggregation: Agg
     stripe_payments = get_completed_payments_from_stripe(start_date, end_date)
     completed_payments = stripe_payments.transactions
     course_bookings = stripe_payments.course_bookings
+    other_payments = stripe_payments.other_payments
     transactions = (
         db_session.query(Transaction)
         .filter(
@@ -136,8 +179,9 @@ def export_accounting(start_date: datetime, end_date: datetime, aggregation: Agg
     transactions_with_accounting, rounding_errors = split_transactions_over_accounts(transactions, completed_payments)
 
     transactions_with_accounting.extend(course_bookings_to_transactions_with_accounting(course_bookings))
+    transactions_with_accounting.extend(other_stripe_payments_to_transactions_with_accounting(other_payments))
     transactions_with_accounting.extend(
-        transaction_fees_to_transaction_with_accounting(completed_payments, course_bookings)
+        transaction_fees_to_transaction_with_accounting(completed_payments, course_bookings, other_payments)
     )
     group_by_period = TimePeriod(aggregation.value)  # aggregation is in fact a subset
 
