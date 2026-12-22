@@ -22,18 +22,26 @@ from service.error import (
 )
 from service.logging import logger
 from shop.gift_code_admin import (
+    CODE_CHARACTERS,
     GIFT_CODE_CANCELLED,
     GIFT_CODE_EXPIRED,
     GIFT_CODE_REDEEMED,
     MAX_CANCEL_NOTE_LENGTH,
+    MAX_CODE_ATTEMPTS,
+    MAX_CREATE_NOTE_LENGTH,
+    MAX_NAME_LENGTH,
     admin_users_only,
     cancel_gift_code,
+    create_gift_code,
+    create_options,
     gift_code_entity,
     iso_day,
+    latest_valid_until,
     local_midnight_as_utc,
     members_over_lab_access_limit,
     never_in_the_address,
     one_year_before,
+    random_code,
     text_only,
     unused_on_date,
 )
@@ -881,3 +889,170 @@ class LabAccessOverLimitTest(GiftCodeAdminTestBase):
     def test_one_year_before_handles_29_february(self) -> None:
         self.assertEqual(date(2027, 1, 20), one_year_before(date(2028, 1, 20)))
         self.assertEqual(date(2027, 2, 28), one_year_before(date(2028, 2, 29)))
+
+
+class GiftCodeCreateTest(GiftCodeAdminTestBase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.package = self.db.create_product(
+            category_id=self.category.id, name="Gift package", show=False, product_metadata={"gift_package": "access"}
+        )
+        db_session.commit()
+        self.package_id = int(self.package.id)
+
+    def tearDown(self) -> None:
+        db_session.rollback()
+        self.db.delete_product(self.package_id)
+        super().tearDown()
+
+    def create(self, **kwargs: Any) -> dict[str, Any]:
+        values: dict[str, Any] = dict(product_id=self.package_id, valid_until=date(2028, 1, 20))
+        values.update(kwargs)
+        with frozen_today():
+            return create_gift_code(**values)
+
+    def refused(self, field: str, **kwargs: Any) -> None:
+        with self.assertRaises(UnprocessableEntity) as cm:
+            self.create(**kwargs)
+        self.assertEqual(field, cm.exception.fields)
+        self.assertEqual(0, db_session.query(GiftCode).count())
+
+    def test_a_created_code_is_active_and_free_and_is_returned_as_the_read_route_does(self) -> None:
+        created = self.create(giver_name=" Åsa ", receiver_name="Björn 🎁", note="  Tack\nför hjälpen ")
+        db_session.commit()
+
+        self.assertEqual(created, gift_code_entity.read(created["id"]))
+        self.assertRegex(created["code"], f"^GIFT[{CODE_CHARACTERS}]{{8}}$")
+        self.assertEqual("Gift package", created["product_name"])
+        self.assertEqual(("active", "admin", False), (created["status"], created["source"], created["expired"]))
+        self.assertEqual("2028-01-20", created["valid_until"])
+        self.assertEqual(0, Decimal(created["price_paid"]))
+        self.assertEqual(
+            ("Åsa", "Björn 🎁", "Tack\nför hjälpen"),
+            (created["giver_name"], created["receiver_name"], created["note"]),
+        )
+        self.assertIsNone(created["buyer_name"])
+        stored = db_session.get(GiftCode, created["id"])
+        self.assertLess(abs(utc_now() - stored.created_at), timedelta(minutes=1))
+
+    def test_empty_and_blank_texts_are_stored_as_null(self) -> None:
+        for value in (None, "", " \n "):
+            with self.subTest(value=value):
+                created = self.create(giver_name=value, receiver_name=value, note=value)
+                self.assertEqual([None] * 3, [created[k] for k in ("giver_name", "receiver_name", "note")])
+
+    def test_texts_may_be_as_long_as_the_limit_and_no_longer(self) -> None:
+        for field, limit in (
+            ("giver_name", MAX_NAME_LENGTH),
+            ("receiver_name", MAX_NAME_LENGTH),
+            ("note", MAX_CREATE_NOTE_LENGTH),
+        ):
+            with self.subTest(field=field):
+                self.refused(field, **{field: "å" * (limit + 1)})
+                self.assertEqual("å" * limit, self.create(**{field: " " + "å" * limit + " "})[field])
+                db_session.query(GiftCode).delete()
+
+    def test_only_a_gift_package_that_is_not_deleted_can_be_chosen(self) -> None:
+        deleted = self.db.create_product(
+            category_id=self.category.id,
+            product_metadata={"gift_package": "access"},
+            deleted_at=datetime(2026, 1, 1),
+        )
+        db_session.commit()
+
+        for product_id in (self.product.id, deleted.id, 99999999):
+            with self.subTest(product_id=product_id):
+                self.refused("product_id", product_id=product_id)
+
+    def test_valid_until_is_from_today_to_ten_years_ahead(self) -> None:
+        for day in (date(2027, 1, 19), date(2037, 1, 21), date(2207, 1, 20)):
+            with self.subTest(day=day):
+                self.refused("valid_until", valid_until=day)
+        for day in (TODAY, date(2037, 1, 20)):
+            with self.subTest(day=day):
+                self.assertEqual(day.isoformat(), self.create(valid_until=day)["valid_until"])
+
+    def test_the_latest_day_on_a_leap_day_is_the_last_of_february(self) -> None:
+        self.assertEqual(date(2038, 2, 28), latest_valid_until(date(2028, 2, 29)))
+
+    def test_today_is_the_day_in_the_makerspace_and_not_in_utc(self) -> None:
+        class JustAfterMidnightInStockholm(datetime):
+            @classmethod
+            def now(cls, tz: Any = None) -> datetime:
+                return datetime(2027, 1, 19, 23, 30, tzinfo=timezone.utc).astimezone(tz)
+
+        with patch("shop.gift_code_admin.datetime", JustAfterMidnightInStockholm):
+            self.assertEqual("2027-01-20", create_options()["today"])
+            with self.assertRaises(UnprocessableEntity):
+                create_gift_code(self.package_id, date(2027, 1, 19))
+
+    def test_the_options_have_hidden_packages_and_no_other_products(self) -> None:
+        with frozen_today():
+            options = create_options()
+
+        self.assertEqual([dict(id=self.package_id, name="Gift package")], options["packages"])
+        self.assertEqual(("2027-01-20", "2037-01-20"), (options["today"], options["latest_valid_until"]))
+
+    def assert_no_package_with_metadata(self, metadata: Any) -> None:
+        """The product is neither offered nor accepted, and the real package still is."""
+        self.product.product_metadata = metadata
+        db_session.commit()
+
+        with frozen_today():
+            self.assertEqual([dict(id=self.package_id, name="Gift package")], create_options()["packages"])
+        self.refused("product_id", product_id=self.product.id)
+        self.assertEqual(self.package_id, self.create()["product_id"])
+
+    def test_a_product_with_null_as_metadata_is_not_a_package(self) -> None:
+        self.assert_no_package_with_metadata(None)
+
+    def test_a_product_with_a_list_as_metadata_is_not_a_package(self) -> None:
+        self.assert_no_package_with_metadata(["gift_package"])
+
+    def test_random_codes_differ_and_have_no_characters_that_look_alike(self) -> None:
+        codes = {random_code() for _ in range(2000)}
+
+        self.assertEqual(2000, len(codes))
+        used = set("".join(code[4:] for code in codes))
+        self.assertEqual(set(CODE_CHARACTERS), used)
+        self.assertFalse(used & set("01OIL"))
+
+    def test_a_taken_code_is_replaced_by_a_new_one(self) -> None:
+        self.add_code("GIFT-TAKE-N222")
+        with patch("shop.gift_code_admin.random_code", side_effect=["GIFTTAKEN222", "GIFTFREE2222"]):
+            created = self.create()
+
+        self.assertEqual("GIFTFREE2222", created["code"])
+
+    def create_fails(self) -> str:
+        """Create a code that fails, and return everything that was logged, raised or answered."""
+        with patch("shop.gift_code_admin.random_code", return_value="GIFTTAKEN222") as drawn:
+            with self.assertLogs(logger, DEBUG) as logs, self.app.test_request_context():
+                with self.assertRaises(InternalServerError) as cm:
+                    self.create()
+                response = error_handler_api(cm.exception)
+        self.draws = drawn.call_count
+        self.assertEqual(500, cm.exception.code)
+        self.assertIsNone(cm.exception.__cause__)
+        return "\n".join([*logs.output, repr(cm.exception), str(cm.exception.message), response.get_data(as_text=True)])
+
+    def test_it_gives_up_when_every_code_is_taken_without_showing_the_code(self) -> None:
+        self.add_code("GIFTTAKEN222")
+
+        text = self.create_fails()
+
+        self.assertEqual(MAX_CODE_ATTEMPTS, self.draws)
+        self.assertNotIn("TAKEN222", text)
+        self.assertEqual(1, db_session.query(GiftCode).count())
+
+    def test_another_database_error_is_not_retried_and_does_not_show_the_code(self) -> None:
+        params = {"code": "GIFTTAKEN222"}
+        error = OperationalError("INSERT INTO webshop_gift_codes ...", params, Exception(2013, "Lost connection"))
+        self.assertIn("TAKEN222", str(error))
+
+        with patch("sqlalchemy.orm.Session.flush", side_effect=error):
+            text = self.create_fails()
+
+        self.assertEqual(1, self.draws)
+        self.assertIn("OperationalError", text)
+        self.assertNotIn("TAKEN222", text)

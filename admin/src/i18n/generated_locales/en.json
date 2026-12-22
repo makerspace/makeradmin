@@ -56,6 +56,22 @@
             "status": "Status",
             "valid_until": "Valid until"
         },
+        "create": {
+            "another": "Create another code",
+            "error_loading": "Could not load the gift packages.",
+            "explanation": "The code is given away, so its price paid is saved as 0 kr.",
+            "months_one": "{{count}} month",
+            "months_other": "{{count}} months",
+            "no_packages": "There are no gift packages to choose from.",
+            "optional": "optional",
+            "package_placeholder": "Choose a package",
+            "redeemable_for": "Can be redeemed for",
+            "show_code": "Show the gift code's page",
+            "submit": "Create the code",
+            "success": "The gift code is created. Send this code to the receiver:",
+            "title": "Create gift code",
+            "valid_until_hint": "The last day the code can be redeemed. Choose another date if none of the periods fits."
+        },
         "detail": {
             "back": "All gift codes",
             "buyer_email": "Buyer email",
@@ -78,10 +94,15 @@
             "cancel_expired": "This gift code has expired and cannot be cancelled.",
             "cancel_note_required": "A note is required to cancel a gift code.",
             "cancel_note_too_long": "The note can be at most {{max}} characters.",
-            "cancel_redeemed": "This gift code has been redeemed and cannot be cancelled."
+            "cancel_redeemed": "This gift code has been redeemed and cannot be cancelled.",
+            "create_name_too_long": "A name can be at most {{max}} characters.",
+            "create_note_too_long": "The note can be at most {{max}} characters.",
+            "create_package": "Choose a gift package.",
+            "create_valid_until": "Choose a date from {{earliest}} to {{latest}}."
         },
         "list": {
             "all_statuses": "All statuses",
+            "create_link": "Create gift code",
             "empty": "No gift codes found.",
             "error_loading": "Could not load the gift codes.",
             "next": "Next",

@@ -75,6 +75,12 @@ export default function GiftCodeList() {
             <h2>{t("list.title")}</h2>
             <StripeRefundReminder />
             <p>
+                <Link
+                    className="uk-button uk-button-primary uk-margin-right"
+                    to="/sales/gift-code/add"
+                >
+                    {t("list.create_link")}
+                </Link>
                 <Link to="/sales/gift-code/report">
                     {t("list.report_link")}
                 </Link>

@@ -56,6 +56,22 @@
             "status": "Status",
             "valid_until": "Giltig till"
         },
+        "create": {
+            "another": "Skapa en kod till",
+            "error_loading": "Det gick inte att hämta presentpaketen.",
+            "explanation": "Koden ges bort, så det betalda priset sparas som 0 kr.",
+            "months_one": "{{count}} månad",
+            "months_other": "{{count}} månader",
+            "no_packages": "Det finns inga presentpaket att välja.",
+            "optional": "frivilligt",
+            "package_placeholder": "Välj ett paket",
+            "redeemable_for": "Kan lösas in under",
+            "show_code": "Visa presentkodens sida",
+            "submit": "Skapa koden",
+            "success": "Presentkoden är skapad. Skicka den här koden till mottagaren:",
+            "title": "Skapa presentkod",
+            "valid_until_hint": "Den sista dagen koden kan lösas in. Välj ett annat datum om ingen av perioderna passar."
+        },
         "detail": {
             "back": "Alla presentkoder",
             "buyer_email": "Köparens e-post",
@@ -78,10 +94,15 @@
             "cancel_expired": "Presentkoden har gått ut och kan inte annulleras.",
             "cancel_note_required": "En anteckning krävs för att annullera en presentkod.",
             "cancel_note_too_long": "Anteckningen får vara högst {{max}} tecken.",
-            "cancel_redeemed": "Presentkoden har redan lösts in och kan inte annulleras."
+            "cancel_redeemed": "Presentkoden har redan lösts in och kan inte annulleras.",
+            "create_name_too_long": "Ett namn får vara högst {{max}} tecken.",
+            "create_note_too_long": "Anteckningen får vara högst {{max}} tecken.",
+            "create_package": "Välj ett presentpaket.",
+            "create_valid_until": "Välj ett datum från {{earliest}} till {{latest}}."
         },
         "list": {
             "all_statuses": "Alla statusar",
+            "create_link": "Skapa presentkod",
             "empty": "Inga presentkoder hittades.",
             "error_loading": "Det gick inte att hämta presentkoderna.",
             "next": "Nästa",

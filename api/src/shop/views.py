@@ -43,12 +43,15 @@ from shop.entities import (
 from shop.gift_code_admin import (
     admin_users_only,
     cancel_gift_code,
+    create_gift_code,
+    create_options,
     gift_code_entity,
     iso_day,
     members_over_lab_access_limit,
     never_in_the_address,
     text_only,
     unused_on_date,
+    whole_number,
 )
 from shop.models import Product, ProductImage, TransactionContent
 from shop.pay import (
@@ -194,6 +197,26 @@ service.route(
     method=GET,
     permission=WEBSHOP,
 )(admin_users_only(gift_code_entity.read))
+
+
+@service.route("/gift_code/create_options", method=GET, permission=WEBSHOP_EDIT)
+@admin_users_only
+def gift_code_create_options() -> Any:
+    """The gift packages and the range of dates that a new gift code can have."""
+    return create_options()
+
+
+@service.route("/gift_code", method=POST, permission=WEBSHOP_EDIT, status="created", code=201)
+@admin_users_only
+def gift_code_create(
+    product_id: int = Arg(whole_number(1)),
+    valid_until: Any = Arg(iso_day),
+    giver_name: Any = Arg(text_only, required=False),
+    receiver_name: Any = Arg(text_only, required=False),
+    note: Any = Arg(text_only, required=False),
+) -> Any:
+    """Create a gift code to give away. The code itself is drawn by the server and returned."""
+    return create_gift_code(product_id, valid_until, giver_name, receiver_name, note)
 
 
 @service.route("/gift_code/<int:gift_code_id>/cancel", method=POST, permission=WEBSHOP_EDIT)

@@ -13,8 +13,17 @@ from membership.models import Member, Permission
 from service.api_definition import WEBSHOP, WEBSHOP_EDIT
 from service.db import db_session
 from service.error import UnprocessableEntity
-from shop.gift_code_admin import GIFT_CODE_CANCELLED, GIFT_CODE_REDEEMED, MAX_CANCEL_NOTE_LENGTH, cancel_gift_code
-from shop.models import GiftCode, ProductAction, TransactionAction
+from shop.gift_code_admin import (
+    GIFT_CODE_CANCELLED,
+    GIFT_CODE_REDEEMED,
+    MAX_CANCEL_NOTE_LENGTH,
+    MAX_CREATE_NOTE_LENGTH,
+    MAX_NAME_LENGTH,
+    cancel_gift_code,
+    create_gift_code,
+    local_today,
+)
+from shop.models import GiftCode, Product, ProductAction, TransactionAction
 from sqlalchemy import text, update
 from test_aid.systest_base import ApiTest, SystestBase
 
@@ -65,8 +74,8 @@ class GiftCodeTestData:
         return db_session.get(GiftCode, gift_code_id)
 
 
-class GiftCodeAdminApiTest(GiftCodeTestData, ApiTest):
-    """The routes, with the permissions they need, against MySQL."""
+class GiftCodeTokens:
+    """Members with one of the webshop permissions each."""
 
     @classmethod
     def token_with_permission(cls, permission: str) -> tuple[Member, str]:
@@ -80,10 +89,14 @@ class GiftCodeAdminApiTest(GiftCodeTestData, ApiTest):
 
     @classmethod
     def setUpClass(cls) -> None:
-        super().setUpClass()
+        super().setUpClass()  # type: ignore[misc]
         _, cls.view_token = cls.token_with_permission(WEBSHOP)
         edit_member, cls.edit_token = cls.token_with_permission(WEBSHOP_EDIT)
         cls.edit_member_id = int(edit_member.member_id)
+
+
+class GiftCodeAdminApiTest(GiftCodeTokens, GiftCodeTestData, ApiTest):
+    """The routes, with the permissions they need, against MySQL."""
 
     def cancel(self, gift_code_id: int, note: Any = "Refunded in Stripe", **kwargs: Any):
         return self.post(f"/webshop/gift_code/{gift_code_id}/cancel", {"note": note}, **kwargs)
@@ -160,7 +173,8 @@ class GiftCodeAdminApiTest(GiftCodeTestData, ApiTest):
         gift_code = self.add_code()
 
         # There is no list by GET, so a client that still sends the search that way gets nothing.
-        self.get("/webshop/gift_code", dict(search=gift_code.code), token=self.view_token).expect(404)
+        response = self.get("/webshop/gift_code", dict(search=gift_code.code), token=self.view_token).expect(405)
+        self.assertNotIn(gift_code.code, response.response.text)
         # The search refuses a query string, and does not repeat it.
         response = self.request(
             "post", "/webshop/gift_code/search", token=self.view_token, params=dict(search=gift_code.code), json={}
@@ -637,3 +651,152 @@ class GiftCodeCancelRaceTest(GiftCodeTestData, SystestBase):
                 self.assertEqual(GiftCode.Status.cancelled, stored.status)
                 self.assertEqual(winners[0], stored.cancelled_by_member_id)
                 self.assertEqual(f"note {winners[0]}", stored.note)
+
+
+class GiftCodeCreateApiTest(GiftCodeTokens, GiftCodeTestData, ApiTest):
+    """The routes for a new code, against MySQL."""
+
+    CREATE = "/webshop/gift_code"
+    OPTIONS = "/webshop/gift_code/create_options"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.product.product_metadata = {"gift_package": "access_3_months"}
+        self.product.show = False
+        db_session.commit()
+
+    def body(self, **kwargs: Any) -> dict[str, Any]:
+        return {"product_id": self.product_id, "valid_until": local_today().isoformat(), **kwargs}
+
+    def create(self, token: Optional[str] = None, **kwargs: Any):
+        return self.post(self.CREATE, self.body(**kwargs), token=token or self.edit_token)
+
+    def count(self) -> int:
+        db_session.rollback()
+        return db_session.query(GiftCode).filter_by(product_id=self.product_id).count()
+
+    def test_a_created_code_is_stored_and_returned_as_the_read_route_returns_it(self) -> None:
+        name = "å" * MAX_NAME_LENGTH
+        note = "🎁" * MAX_CREATE_NOTE_LENGTH
+
+        created = self.create(giver_name=f" {name} ", receiver_name=" ", note=note).expect(201, status="created").data
+
+        stored = self.stored(created["id"])
+        self.assertRegex(stored.code, r"^GIFT[2-9A-HJKMNP-Z]{8}$")
+        self.assertEqual(stored.code, created["code"])
+        self.assertEqual((GiftCode.Status.active, GiftCode.Source.admin), (stored.status, stored.source))
+        self.assertEqual((self.product_id, local_today()), (stored.product_id, stored.valid_until))
+        self.assertEqual((name, None, note), (stored.giver_name, stored.receiver_name, stored.note))
+        self.assertLess(abs(utc_now() - stored.created_at), timedelta(minutes=5))
+        read = self.get(f"/webshop/gift_code/{created['id']}", token=self.view_token).expect(200).data
+        self.assertEqual(read, created)
+
+    def test_the_price_the_source_and_the_code_are_not_taken_from_the_client(self) -> None:
+        created = self.create(price_paid="500", source="campaign", code="GIFT-MINE-2222", status="redeemed")
+
+        stored = self.stored(created.expect(201).data["id"])
+        self.assertEqual(Decimal("0.00"), stored.price_paid)
+        self.assertEqual((GiftCode.Status.active, GiftCode.Source.admin), (stored.status, stored.source))
+        self.assertNotEqual("GIFTMINE2222", stored.code)
+
+    def test_both_routes_need_webshop_edit(self) -> None:
+        self.create(token=self.view_token).expect(403)
+        self.get(self.OPTIONS, token=self.view_token).expect(403)
+        self.assertEqual(0, self.count())
+
+        self.get(self.OPTIONS, token=self.edit_token).expect(200)
+        self.create().expect(201)
+        self.assertEqual(1, self.count())
+
+    def test_an_admin_with_only_webshop_edit_gets_the_code_in_the_answer(self) -> None:
+        created = self.create(token=self.edit_token).expect(201, status="created").data
+
+        # The answer is the only place this admin can see the code: reading it needs another permission.
+        self.get(f"/webshop/gift_code/{created['id']}", token=self.edit_token).expect(403)
+        self.assertEqual(self.stored(created["id"]).code, created["code"])
+        self.assertEqual(self.product.name, created["product_name"])
+        self.assertEqual(local_today().isoformat(), created["valid_until"])
+
+    def test_a_service_account_is_refused_also_with_the_permission(self) -> None:
+        multiaccess = next(u for u in SERVICE_USERS if u.name == "multiaccess-program")
+        access_token = db_session.query(AccessToken).filter_by(user_id=multiaccess.id).one()
+        token = str(access_token.access_token)
+
+        self.create(token=token).expect(403)
+        self.get(self.OPTIONS, token=token).expect(403)
+
+        self.assertEqual(0, self.count())
+
+    def test_a_product_that_is_not_a_package_is_refused_and_not_offered(self) -> None:
+        packages = self.get(self.OPTIONS, token=self.edit_token).expect(200).data["packages"]
+        self.assertIn(dict(id=self.product_id, name=self.product.name), packages)
+
+        self.product.product_metadata = {}
+        db_session.commit()
+
+        self.create().expect(422, fields="product_id", what="bad_value")
+        packages = self.get(self.OPTIONS, token=self.edit_token).expect(200).data["packages"]
+        self.assertNotIn(self.product_id, [p["id"] for p in packages])
+        self.assertEqual(0, self.count())
+
+    def test_missing_and_bad_values_are_refused(self) -> None:
+        yesterday = (local_today() - timedelta(days=1)).isoformat()
+        for field, value in (
+            ("product_id", ""),
+            ("product_id", "GIFT-AB12-CD34"),
+            ("valid_until", ""),
+            ("valid_until", "2027-02-30"),
+            ("valid_until", yesterday),
+            ("giver_name", "å" * (MAX_NAME_LENGTH + 1)),
+            ("receiver_name", {"name": "Björn"}),
+            ("note", "å" * (MAX_CREATE_NOTE_LENGTH + 1)),
+        ):
+            with self.subTest(field=field, value=str(value)[:20]):
+                response = self.create(**{field: value}).expect(422, fields=field)
+                self.assertNotIn("AB12", response.response.text)
+        for field in ("product_id", "valid_until"):
+            with self.subTest(missing=field):
+                self.create(**{field: None}).expect(400, fields=field, what="required")
+        self.assertEqual(0, self.count())
+
+
+class GiftCodeTakenCodeTest(GiftCodeTestData, SystestBase):
+    """A new code that is already in the database, inside a transaction that has other work in it."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.product.product_metadata = {"gift_package": "access_3_months"}
+        db_session.commit()
+
+    def test_a_new_code_is_drawn_and_the_other_work_in_the_transaction_is_kept(self) -> None:
+        # The API runs with this isolation level, and the tests with a lower one. The transaction has read the table
+        # before the other code is stored, so it cannot see that code.
+        db_session.rollback()
+        db_session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"))
+        self.assertEqual(0, db_session.query(GiftCode).filter_by(product_id=self.product_id).count())
+        taken = f"GIFT{uuid4().hex[:8].upper()}"
+        free = f"GIFT{uuid4().hex[:8].upper()}"
+
+        def store_taken() -> None:
+            try:
+                self.add_code(code=taken)
+            finally:
+                db_session.remove()
+
+        thread = Thread(target=store_taken)
+        thread.start()
+        thread.join(timeout=60)
+        self.assertEqual(0, db_session.query(GiftCode).filter_by(product_id=self.product_id).count())
+
+        product_name = f"Renamed {uuid4().hex}"
+        db_session.get(Product, self.product_id).name = product_name
+        db_session.flush()
+        with patch("shop.gift_code_admin.random_code", side_effect=[taken, taken, free]) as drawn:
+            created = create_gift_code(self.product_id, local_today())
+        db_session.commit()
+
+        self.assertEqual(3, drawn.call_count)
+        self.assertEqual(free, self.stored(created["id"]).code)
+        codes = db_session.query(GiftCode.code).filter_by(product_id=self.product_id).all()
+        self.assertEqual({taken, free}, {code for (code,) in codes})
+        self.assertEqual(product_name, db_session.get(Product, self.product_id).name)

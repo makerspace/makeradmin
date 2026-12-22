@@ -190,3 +190,96 @@ export const personName = (
     firstname: string | null,
     lastname: string | null,
 ): string => [firstname, lastname].filter(Boolean).join(" ");
+
+/** A created code as it is written to people: GIFT-XXXX-XXXX. A code of any other form is returned as it is. */
+export const formatGiftCode = (code: string): string =>
+    code.replace(/^(GIFT)([A-Z0-9]{4})([A-Z0-9]{4})$/, "$1-$2-$3");
+
+/** What `/webshop/gift_code/create_options` returns. The dates are written as YYYY-MM-DD. */
+export interface CreateOptions {
+    packages: { id: number; name: string }[];
+    /** The makerspace's day, which may differ from the day where the browser is. */
+    today: string;
+    latest_valid_until: string;
+}
+
+export interface CreateForm {
+    /** The id of the package as the select has it, empty when none is chosen. */
+    productId: string;
+    validUntil: string;
+    giverName: string;
+    receiverName: string;
+    note: string;
+}
+
+export const MONTHS_VALID_PRESETS = [1, 3, 6, 9, 12];
+export const DEFAULT_MONTHS_VALID = 12;
+
+/** The API's limits, counted in characters as Python counts them. */
+export const MAX_NAME_LENGTH = 255;
+export const MAX_CREATE_NOTE_LENGTH = 1000;
+
+/**
+ * The same day of the month `months` later, or the last day of that month when it is shorter. The date is YYYY-MM-DD
+ * and is calculated in UTC, so the browser's time zone cannot move it to another day.
+ */
+export const addMonths = (day: string, months: number): string => {
+    const [year = 0, month = 1, dayOfMonth = 1] = day.split("-").map(Number);
+    const lastDay = new Date(Date.UTC(year, month + months, 0));
+    lastDay.setUTCDate(Math.min(dayOfMonth, lastDay.getUTCDate()));
+    return lastDay.toISOString().slice(0, 10);
+};
+
+export const emptyCreateForm = (options: CreateOptions): CreateForm => ({
+    productId: "",
+    validUntil: addMonths(options.today, DEFAULT_MONTHS_VALID),
+    giverName: "",
+    receiverName: "",
+    note: "",
+});
+
+export type CreateProblem =
+    | "create_package"
+    | "create_valid_until"
+    | "create_name_too_long"
+    | "create_note_too_long";
+
+/** The first thing the API would refuse in the form. */
+export const createProblem = (
+    form: CreateForm,
+    options: CreateOptions,
+): CreateProblem | null => {
+    const tooLong = (text: string, max: number) =>
+        [...text.trim()].length > max;
+
+    if (!options.packages.some((p) => String(p.id) === form.productId)) {
+        return "create_package";
+    }
+    // Dates written as YYYY-MM-DD sort as text. A cleared or incomplete date is an empty string.
+    if (
+        !/^\d{4}-\d{2}-\d{2}$/.test(form.validUntil) ||
+        form.validUntil < options.today ||
+        form.validUntil > options.latest_valid_until
+    ) {
+        return "create_valid_until";
+    }
+    if (
+        tooLong(form.giverName, MAX_NAME_LENGTH) ||
+        tooLong(form.receiverName, MAX_NAME_LENGTH)
+    ) {
+        return "create_name_too_long";
+    }
+    if (tooLong(form.note, MAX_CREATE_NOTE_LENGTH)) {
+        return "create_note_too_long";
+    }
+    return null;
+};
+
+/** The API trims the texts and stores an empty one as none. */
+export const buildCreateBody = (form: CreateForm) => ({
+    product_id: Number(form.productId),
+    valid_until: form.validUntil,
+    giver_name: form.giverName,
+    receiver_name: form.receiverName,
+    note: form.note,
+});

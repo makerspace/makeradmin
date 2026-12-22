@@ -1,13 +1,21 @@
 import { describe, expect, it } from "@jest/globals";
 import {
+    addMonths,
+    buildCreateBody,
     buildSearchBody,
     canCancel,
     cancelNoteProblem,
     cancelRefusalKey,
+    CreateForm,
+    createProblem,
+    emptyCreateForm,
     formatAmount,
+    formatGiftCode,
     formatPrice,
     isGiftCodeId,
     MAX_CANCEL_NOTE_LENGTH,
+    MAX_CREATE_NOTE_LENGTH,
+    MAX_NAME_LENGTH,
     PAGE_SIZE,
     personName,
 } from "../giftCodes";
@@ -169,5 +177,115 @@ describe("isGiftCodeId", () => {
         ]) {
             expect(isGiftCodeId(id)).toBe(false);
         }
+    });
+});
+
+describe("addMonths", () => {
+    it("keeps the day of the month", () => {
+        expect(addMonths("2026-12-22", 1)).toBe("2027-01-22");
+        expect(addMonths("2026-12-22", 12)).toBe("2027-12-22");
+        expect(addMonths("2026-01-01", 3)).toBe("2026-04-01");
+        expect(addMonths("2026-03-31", 9)).toBe("2026-12-31");
+    });
+
+    it("uses the last day of a month that is shorter", () => {
+        expect(addMonths("2026-08-31", 6)).toBe("2027-02-28");
+        expect(addMonths("2027-08-31", 6)).toBe("2028-02-29");
+        expect(addMonths("2026-12-31", 6)).toBe("2027-06-30");
+        expect(addMonths("2027-01-29", 1)).toBe("2027-02-28");
+        expect(addMonths("2028-02-29", 12)).toBe("2029-02-28");
+    });
+});
+
+describe("formatGiftCode", () => {
+    it("writes a created code in groups and leaves any other code as it is", () => {
+        expect(formatGiftCode("GIFTAB12CD34")).toBe("GIFT-AB12-CD34");
+        for (const code of [
+            "",
+            "GIFTAB12CD345",
+            "XMASAB12CD34",
+            "GIFTÅÄÖ2CD34",
+        ]) {
+            expect(formatGiftCode(code)).toBe(code);
+        }
+    });
+});
+
+describe("the form for a new code", () => {
+    const options = {
+        packages: [{ id: 7, name: "Presentpaket" }],
+        today: "2026-08-31",
+        latest_valid_until: "2036-08-31",
+    };
+    const form = (values: Partial<CreateForm> = {}): CreateForm => ({
+        ...emptyCreateForm(options),
+        productId: "7",
+        ...values,
+    });
+
+    it("starts with 12 months from the makerspace's day and no package", () => {
+        expect(emptyCreateForm(options)).toEqual({
+            productId: "",
+            validUntil: "2027-08-31",
+            giverName: "",
+            receiverName: "",
+            note: "",
+        });
+        expect(createProblem(emptyCreateForm(options), options)).toBe(
+            "create_package",
+        );
+        expect(createProblem(form(), options)).toBeNull();
+    });
+
+    it("accepts a package from the list only", () => {
+        expect(createProblem(form({ productId: "8" }), options)).toBe(
+            "create_package",
+        );
+    });
+
+    it("accepts a date from today to the latest day", () => {
+        for (const validUntil of ["2026-08-31", "2036-08-31"]) {
+            expect(createProblem(form({ validUntil }), options)).toBeNull();
+        }
+        for (const validUntil of [
+            "",
+            "2026-08-30",
+            "2036-09-01",
+            "20270-01-01",
+        ]) {
+            expect(createProblem(form({ validUntil }), options)).toBe(
+                "create_valid_until",
+            );
+        }
+    });
+
+    it("counts characters after trimming, and an emoji as one", () => {
+        const name = "🎁".repeat(MAX_NAME_LENGTH);
+        const note = "å".repeat(MAX_CREATE_NOTE_LENGTH);
+        expect(
+            createProblem(
+                form({ giverName: ` ${name} `, receiverName: name, note }),
+                options,
+            ),
+        ).toBeNull();
+        expect(createProblem(form({ giverName: name + "x" }), options)).toBe(
+            "create_name_too_long",
+        );
+        expect(createProblem(form({ receiverName: name + "x" }), options)).toBe(
+            "create_name_too_long",
+        );
+        expect(createProblem(form({ note: note + "x" }), options)).toBe(
+            "create_note_too_long",
+        );
+    });
+
+    it("sends the package as a number and no price", () => {
+        expect(buildCreateBody(form({ giverName: "Åsa" }))).toEqual({
+            product_id: 7,
+            valid_until: "2027-08-31",
+            giver_name: "Åsa",
+            receiver_name: "",
+            note: "",
+        });
     });
 });

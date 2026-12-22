@@ -1,5 +1,5 @@
 """
-What an admin does with gift codes: list and search them, cancel one, and two reports.
+What an admin does with gift codes: list and search them, create one, cancel one, and two reports.
 
 A gift code is never written to a log line or an error message here. The refusals say what is wrong with the code
 without repeating it, and a code is never sent in the address of a request: the access log writes the address. The
@@ -16,6 +16,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from functools import wraps
 from math import ceil
+from secrets import choice
 from typing import Any, Callable, Optional
 
 from core.service_users import TEST_SERVICE_USER_ID
@@ -36,7 +37,7 @@ from service.error import (
 )
 from service.logging import logger
 from sqlalchemy import and_, func, or_
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import aliased
 
 from shop.models import (
@@ -47,8 +48,23 @@ from shop.models import (
     TransactionContent,
     normalise_gift_code,
 )
+from shop.stripe_constants import MakerspaceMetadataKeys
 
 MAX_CANCEL_NOTE_LENGTH = 1000
+MAX_CREATE_NOTE_LENGTH = 1000
+
+# The length of the columns for the giver and the receiver.
+MAX_NAME_LENGTH = 255
+
+# A last valid day further ahead than this is taken for a mistyped year.
+MAX_YEARS_VALID = 10
+
+# A new code is written GIFT-XXXX-XXXX. The characters that are easily mistaken for each other (0 and O; 1, I and L)
+# are left out, because people read the code from a card and type it.
+CODE_PREFIX = "GIFT"
+CODE_CHARACTERS = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
+CODE_RANDOM_LENGTH = 8
+MAX_CODE_ATTEMPTS = 5
 
 # Members who redeemed codes worth more lab access than this in the last 12 months are listed for the board.
 LAB_ACCESS_LIMIT_DAYS = 365
@@ -85,6 +101,14 @@ def one_year_before(day: date) -> date:
         return day.replace(year=day.year - 1)
     except ValueError:  # 29 February
         return day.replace(year=day.year - 1, day=28)
+
+
+def latest_valid_until(today: date) -> date:
+    """The last day that is accepted as the last valid day of a new code."""
+    try:
+        return today.replace(year=today.year + MAX_YEARS_VALID)
+    except ValueError:  # 29 February
+        return today.replace(year=today.year + MAX_YEARS_VALID, day=28)
 
 
 def is_expired(gift_code: GiftCode) -> bool:
@@ -273,6 +297,108 @@ class GiftCodeEntity(Entity):
 
 
 gift_code_entity = GiftCodeEntity(GiftCode, default_sort_column="created_at", default_sort_order=DESC)
+
+
+def gift_packages() -> list[Product]:
+    """The products a gift code can give. They are normally hidden in the webshop, so hidden ones are included."""
+    products = (
+        db_session.query(Product).filter(Product.deleted_at.is_(None)).order_by(Product.display_order, Product.id)
+    )
+    # The metadata is typed by hand as JSON, so it can also be null or a list, and then it has no keys.
+    return [
+        product
+        for product in products
+        if isinstance(product.product_metadata, dict)
+        and MakerspaceMetadataKeys.GIFT_PACKAGE.value in product.product_metadata
+    ]
+
+
+def create_options() -> dict[str, Any]:
+    """What the form for a new code needs: the packages, and the days that can be chosen as the last valid day."""
+    today = local_today()
+    return dict(
+        packages=[dict(id=product.id, name=product.name) for product in gift_packages()],
+        today=today.isoformat(),
+        latest_valid_until=latest_valid_until(today).isoformat(),
+    )
+
+
+def random_code() -> str:
+    return CODE_PREFIX + "".join(choice(CODE_CHARACTERS) for _ in range(CODE_RANDOM_LENGTH))
+
+
+def optional_text(value: Optional[str], field: str, max_length: int, too_long: str) -> Optional[str]:
+    """The trimmed text, or None when there is none. `too_long` is the message when it does not fit."""
+    text = (value or "").strip()
+    if len(text) > max_length:
+        raise UnprocessableEntity(too_long, fields=field, what=BAD_VALUE)
+    return text or None
+
+
+def create_gift_code(
+    product_id: int,
+    valid_until: date,
+    giver_name: Optional[str] = None,
+    receiver_name: Optional[str] = None,
+    note: Optional[str] = None,
+) -> dict[str, Any]:
+    """Create a code that is given away, for a gift package. Its price paid is always 0."""
+    if product_id not in [product.id for product in gift_packages()]:
+        raise UnprocessableEntity(
+            translate("gift_code_admin:errors.create_package"), fields="product_id", what=BAD_VALUE
+        )
+
+    today = local_today()
+    latest = latest_valid_until(today)
+    if not today <= valid_until <= latest:
+        raise UnprocessableEntity(
+            translate(
+                "gift_code_admin:errors.create_valid_until", earliest=today.isoformat(), latest=latest.isoformat()
+            ),
+            fields="valid_until",
+            what=BAD_VALUE,
+        )
+
+    name_too_long = translate("gift_code_admin:errors.create_name_too_long", max=MAX_NAME_LENGTH)
+    note_too_long = translate("gift_code_admin:errors.create_note_too_long", max=MAX_CREATE_NOTE_LENGTH)
+    values = dict(
+        product_id=product_id,
+        status=GiftCode.Status.active,
+        source=GiftCode.Source.admin,
+        valid_until=valid_until,
+        price_paid=Decimal("0.00"),
+        giver_name=optional_text(giver_name, "giver_name", MAX_NAME_LENGTH, name_too_long),
+        receiver_name=optional_text(receiver_name, "receiver_name", MAX_NAME_LENGTH, name_too_long),
+        note=optional_text(note, "note", MAX_CREATE_NOTE_LENGTH, note_too_long),
+        created_at=utc_now(),
+    )
+    gift_code = insert_with_new_code(values)
+    # Read back what the database stored, so the answer is the same as when the code is read later.
+    db_session.refresh(gift_code)
+    return gift_code_entity.read(gift_code.id)
+
+
+def insert_with_new_code(values: dict[str, Any]) -> GiftCode:
+    """
+    Store a gift code with a random code. The unique key decides if the code is taken, and then a new one is drawn.
+    Each try is in a savepoint, so a refused insert does not undo anything else in the transaction.
+
+    The statement of a failed insert has the code as a bound value, and the error handlers log or return it. So no
+    database error leaves this function: what went wrong is logged without the values.
+    """
+    for _ in range(MAX_CODE_ATTEMPTS):
+        gift_code = GiftCode(code=random_code(), **values)
+        try:
+            with db_session.begin_nested():
+                db_session.add(gift_code)
+            return gift_code
+        except SQLAlchemyError as e:
+            reason = type(getattr(e, "orig", None)).__name__
+            logger.error(f"error when creating a gift code: {type(e).__name__} caused by {reason}")
+            if not isinstance(e, IntegrityError):
+                raise InternalServerError(GENERIC_500_ERROR_MESSAGE) from None
+
+    raise InternalServerError(GENERIC_500_ERROR_MESSAGE)
 
 
 def cancel_gift_code(gift_code_id: int, note: str, cancelled_by_member_id: Optional[int]) -> dict[str, Any]:

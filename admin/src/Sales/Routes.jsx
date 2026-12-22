@@ -9,6 +9,7 @@ import AccountingProduct from "./AccountingProduct";
 import CategoryList from "./CategoryList";
 import GiftCardList from "./GiftCardList";
 import GiftCardShow from "./GiftCardShow";
+import GiftCodeAdd from "./GiftCodeAdd";
 import GiftCodeList from "./GiftCodeList";
 import GiftCodeReport from "./GiftCodeReport";
 import GiftCodeShow from "./GiftCodeShow";
@@ -44,6 +45,10 @@ const routes = [
     {
         path: "gift-code",
         element: <GiftCodeList />,
+    },
+    {
+        path: "gift-code/add",
+        element: <GiftCodeAdd />,
     },
     {
         path: "gift-code/report",
